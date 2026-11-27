@@ -112,6 +112,12 @@ class Config:
     # Override for the coder model ("none" turns Qwen3.5 thinking off; at codegen's low temperature
     # it can otherwise loop until max_tokens).
     reasoning_effort_coder: str = _env("LOCAL_REASONING_EFFORT_CODER", "")
+    # Override for the fast model, e.g. low for a fast model that always thinks (Inkling 2 Mini).
+    reasoning_effort_fast: str = _env("LOCAL_REASONING_EFFORT_FAST", "")
+    # Per-role servers (empty = LOCAL_LLM_BASE_URL), e.g. a fast model that only another
+    # OpenAI-compatible server can load. Role settings are applied by model id: see _role_of.
+    llm_base_url_coder: str = _env("LOCAL_LLM_BASE_URL_CODER", "").rstrip("/")
+    llm_base_url_fast: str = _env("LOCAL_LLM_BASE_URL_FAST", "").rstrip("/")
     # Extra max_tokens for calls to the coder/fast model, for models that always think (Qwen3.8
     # still reasons briefly with reasoning_effort=none): their hidden reasoning counts against the small budgets of
     # internal calls (research queries 150, eval 600, map 1200) and can starve the answer.
@@ -206,6 +212,26 @@ class LocalLLMError(RuntimeError):
     pass
 
 
+def _role_of(model: str) -> str:
+    """Role whose server and reasoning effort apply to a model id. chat() only knows the model, so
+    one model id cannot be configured two ways: the coder's settings win when the fast role shares
+    its model, and a fast role that shares the general model is treated as general."""
+    if model == CFG.model_coder:
+        return "coder"
+    if model == CFG.model_fast and model != CFG.model_general:
+        return "fast"
+    return "general"
+
+
+def _base_url_for(model: str) -> str:
+    return {"coder": CFG.llm_base_url_coder, "fast": CFG.llm_base_url_fast}.get(_role_of(model)) or CFG.llm_base_url
+
+
+def _effort_for(model: str) -> str:
+    return ({"coder": CFG.reasoning_effort_coder, "fast": CFG.reasoning_effort_fast}.get(_role_of(model))
+            or CFG.reasoning_effort)
+
+
 async def chat(
     messages: list[dict[str, str]],
     *,
@@ -224,7 +250,8 @@ async def chat(
         + (CFG.reasoning_reserve_coder if model in (CFG.model_coder, CFG.model_fast) else 0),
         "stream": False,
     }
-    effort = (model == CFG.model_coder and CFG.reasoning_effort_coder) or CFG.reasoning_effort
+    effort = _effort_for(model)
+    base_url = _base_url_for(model)
     if effort:
         payload["reasoning_effort"] = effort
     headers = {"Authorization": f"Bearer {CFG.llm_api_key}"}
@@ -234,10 +261,10 @@ async def chat(
     for attempt in (1, 2):
         async with _semaphore():
             try:
-                r = await _client().post(f"{CFG.llm_base_url}/chat/completions", json=payload, headers=headers)
+                r = await _client().post(f"{base_url}/chat/completions", json=payload, headers=headers)
             except httpx.ConnectError as e:
                 raise LocalLLMError(
-                    f"Cannot reach local LLM server at {CFG.llm_base_url}. Is LM Studio's server running? "
+                    f"Cannot reach local LLM server at {base_url}. Is LM Studio's server running? "
                     f"(`lms server start`). Underlying error: {e}"
                 ) from e
             except httpx.TimeoutException as e:
@@ -270,7 +297,8 @@ async def chat(
         # thinking models count hidden reasoning against max_tokens; an empty answer is not "NONE"
         raise LocalLLMError(
             f"Model '{model}' used its whole {payload['max_tokens']}-token budget on reasoning and "
-            f"returned no answer. Raise max_tokens or set LOCAL_REASONING_EFFORT=low (or none)."
+            f"returned no answer. Raise max_tokens or set LOCAL_REASONING_EFFORT=low (or none); "
+            f"LOCAL_REASONING_EFFORT_CODER / _FAST override it per role."
         )
     # gpt-oss cites with 【n†Lx-y】; normalize so [file:Lx-y] / [n] citations look the same everywhere
     return _normalize_citations(_THINK_RE.sub("", content)).strip()
@@ -473,16 +501,23 @@ async def local_status() -> str:
     """Health check for the local stack: lists models loaded/available on the local LLM server,
     pings SearXNG, checks the OpenCode binary, and shows the active configuration. Call this first
     if any other local_* tool errors."""
-    lines = [f"LLM server: {CFG.llm_base_url}"]
-    try:
-        r = await _client().get(f"{CFG.llm_base_url}/models",
-                                headers={"Authorization": f"Bearer {CFG.llm_api_key}"}, timeout=10)
-        ids = [m.get("id") for m in r.json().get("data", [])]
-        lines.append(f"  models available: {', '.join(ids) or '(none)'}")
-        for role, mid in (("general", CFG.model_general), ("coder", CFG.model_coder), ("fast", CFG.model_fast)):
-            lines.append(f"  {role:8s}-> {mid} {'OK' if mid in ids else '(NOT LISTED - check id)'}")
-    except Exception as e:  # noqa: BLE001
-        lines.append(f"  UNREACHABLE: {e}")
+    lines: list[str] = []
+    servers: dict[str, list[tuple[str, str]]] = {}  # general first, so the default server leads
+    for role, mid in (("general", CFG.model_general), ("coder", CFG.model_coder), ("fast", CFG.model_fast)):
+        servers.setdefault(_base_url_for(mid), []).append((role, mid))
+    for url, roles in servers.items():
+        lines.append(f"LLM server: {url}")
+        try:
+            r = await _client().get(f"{url}/models",
+                                    headers={"Authorization": f"Bearer {CFG.llm_api_key}"}, timeout=10)
+            ids = [m.get("id") for m in r.json().get("data", [])]
+            lines.append(f"  models available: {', '.join(ids) or '(none)'}")
+            for role, mid in roles:
+                effort = _effort_for(mid)
+                lines.append(f"  {role:8s}-> {mid} {'OK' if mid in ids else '(NOT LISTED - check id)'}"
+                             + (f" (reasoning effort {effort})" if effort else ""))
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"  UNREACHABLE: {e}")
     try:
         r = await _client().get(f"{CFG.searxng_url}/search", params={"q": "test", "format": "json"}, timeout=15)
         lines.append(f"SearXNG {CFG.searxng_url}: HTTP {r.status_code}"

@@ -26,6 +26,9 @@ os.environ["LOCAL_CHUNK_CHARS"] = "1500"
 os.environ["LOCAL_AGENT_ALLOW_PANDAS_EVAL"] = "1"
 os.environ["LOCAL_REASONING_EFFORT"] = "low"
 os.environ["LOCAL_REASONING_EFFORT_CODER"] = "none"
+os.environ["LOCAL_MODEL_FAST"] = "fast-model"          # a distinct fast model on its own server
+os.environ["LOCAL_REASONING_EFFORT_FAST"] = "minimal"
+os.environ["LOCAL_LLM_BASE_URL_FAST"] = "http://fast.example:8000/v1/"
 
 spec = importlib.util.spec_from_file_location(
     "lam", Path(__file__).resolve().parents[1] / "mcp_server" / "local_agent_mcp.py")
@@ -35,15 +38,19 @@ spec.loader.exec_module(lam)
 
 calls: list[str] = []
 efforts: dict[str, str | None] = {}
+hosts: dict[str, str] = {}
 
 
 def handler(req: httpx.Request) -> httpx.Response:
     url = str(req.url)
+    if url.endswith("/models") and req.url.host == "fast.example":
+        return httpx.Response(200, json={"data": [{"id": lam.CFG.model_fast}]})
     if url.endswith("/models"):
         return httpx.Response(200, json={"data": [{"id": lam.CFG.model_general}, {"id": lam.CFG.model_coder}]})
     if url.endswith("/chat/completions"):
         body = json.loads(req.content)
         efforts[body["model"]] = body.get("reasoning_effort")
+        hosts[body["model"]] = req.url.host
         sys_msg = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
         user = body["messages"][-1]["content"]
         if user == "swap race" and calls.count("swap") == 0:
@@ -113,6 +120,9 @@ async def main() -> int:
 
     out = text_of(await lam.mcp.call_tool("local_status", {}))
     check("status lists models", "OK" in out, out)
+    check("status checks each role on its own server",
+          out.count("LLM server:") == 2 and "NOT LISTED" not in out
+          and "fast    -> fast-model OK (reasoning effort minimal)" in out, out)
 
     out = text_of(await lam.mcp.call_tool("local_ask", {"prompt": "hi"}))
     check("ask strips <think>", out.startswith("final answer") and "hidden" not in out, out)
@@ -126,6 +136,13 @@ async def main() -> int:
     await lam.mcp.call_tool("local_ask", {"prompt": "hi", "model_role": "coder"})
     check("reasoning effort per role", efforts == {lam.CFG.model_general: "low", lam.CFG.model_coder: "none"},
           str(efforts))
+    await lam.mcp.call_tool("local_ask", {"prompt": "hi", "model_role": "fast"})
+    check("fast role has its own reasoning effort", efforts.get("fast-model") == "minimal", str(efforts))
+    check("fast role has its own server, others the default",
+          hosts == {lam.CFG.model_general: "127.0.0.1", lam.CFG.model_coder: "127.0.0.1", "fast-model": "fast.example"},
+          str(hosts))
+    check("a fast role sharing the general model keeps general settings",
+          lam._role_of(lam.CFG.model_general) == "general" and lam._role_of("some-other-id") == "general")
 
     calls.clear()
     out = text_of(await lam.mcp.call_tool("local_ask", {"prompt": "swap race"}))

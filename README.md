@@ -298,6 +298,16 @@ and run. The A/B harness above has not been rerun on Qwen3.8, so its quality aga
 not measured. To go back, set `LOCAL_MODEL_CODER`, `LOCAL_MODEL_FAST` and `OPENCODE_MODEL` to
 `ornith-1.5-35b-a3b-mlx` and restore the model in `~/.config/opencode/opencode.json`.
 
+### Server and model trials: oMLX and Inkling 2 Mini (Studio, November 2026)
+
+[docs/model-trials-2026-11.md](docs/model-trials-2026-11.md) records two trials that changed
+nothing in the running setup. oMLX served Qwen3.8-27B within about 5% of LM Studio and was not
+adopted. Inkling 2 Mini was about 2.3× faster than Qwen3.8-27B and matched it on reading tasks,
+but LM Studio's MLX runtime cannot load it yet and it was not compared with gpt-oss-120b. The
+benchmark scripts are in `tools/model-trials/`. `LOCAL_REASONING_EFFORT_FAST`,
+`LOCAL_LLM_BASE_URL_FAST` and `LOCAL_LLM_BASE_URL_CODER` were added so a fast model on a second
+server can be configured without code changes.
+
 ## Using it
 
 [docs/USAGE.md](docs/USAGE.md) covers what runs on the Studio and every way to use the local
@@ -385,7 +395,9 @@ scripts/00..50-*.sh             phased, idempotent setup
 scripts/launchd/                start scripts the LaunchAgents run (retry, log, re-pin models)
 tools/local-tool                call any MCP tool from the shell (no Claude needed)
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
+tools/model-trials/             speed and quality benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
+docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)
 tests/smoke_stdio.py            live smoke test over stdio (status + one ask)
 tests/live_e2e.py               live test of every tool against the real stack

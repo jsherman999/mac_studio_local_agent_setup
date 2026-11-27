@@ -1,0 +1,185 @@
+# Trials, November 2026: oMLX as a server, Inkling 2 Mini as a model
+
+Two questions were tested on the Studio (M5 Max, 128 GB, macOS 27.2.1, LM Studio 0.4.27 with MLX
+runtime 1.14.0) on 26–27 November 2026:
+
+1. Would [oMLX](https://omlx.ai/) serve the current models better than LM Studio?
+2. Is Inkling 2 Mini (Thinking Machines, 26B MoE, released 20 November 2026) a better coder or
+   fast model than what is configured now?
+
+**Outcome:** nothing in the running setup changed. oMLX is not worth switching to. Inkling 2 Mini
+is about 2.3× faster than Qwen3.8-27B and matched it on reading tasks, but LM Studio cannot load
+it yet and it was not compared with gpt-oss-120b, the current fast model. The MCP server gained
+per-role server and reasoning-effort settings so that a fast model like Inkling can be slotted in
+later without code changes.
+
+## How to rerun
+
+The scripts are in `tools/model-trials/` (stdlib Python, any OpenAI-compatible server):
+
+| Script | What it measures |
+|---|---|
+| `bench.py NAME BASE_URL MODEL OUT.json [tests]` | Speed: cold prompts, follow-up turns, interleaved sessions, parallel streams, parallel long chunks, cache survival across a restart |
+| `quality.py NAME BASE_URL MODEL OUT.json` | 12 coding tasks run against hidden tests, 12 single-turn tool-calling prompts, 8 facts planted in a ~28k-token context, 4 JSON extractions. `QUALITY_EXTRA='{"reasoning_effort":"low"}'` adds request fields; `QUALITY_SECTIONS=tools` limits sections; `QUALITY_TOOL_SYS` replaces the tool-calling system prompt |
+| `toolvar.sh` | The tool-calling prompts under four system prompts and three reasoning efforts |
+
+`quality.py --selftest` checks the hidden tests against reference solutions. Raw results from
+these runs are on the Studio in `~/omlx-trial/` (not in the repo), along with the oMLX 0.8.4 venv.
+To start oMLX there again:
+
+```sh
+cd ~/omlx-trial && venv/bin/omlx serve --model-dir ~/omlx-trial/models --base-path ~/omlx-trial/base \
+  --port 8000 --paged-ssd-cache-dir ~/omlx-trial/cache --paged-ssd-cache-max-size 20GB \
+  --hot-cache-max-size 8GB --no-hf-cache
+```
+
+`~/omlx-trial/models` holds symlinks to the model folders LM Studio downloaded, so nothing is
+stored twice. To remove the trial: `rm -rf ~/omlx-trial ~/.omlx`.
+
+## 1. oMLX against LM Studio
+
+oMLX 0.8.4 is a real MLX server (pins `mlx`, `mlx-lm`, `mlx-vlm`; no llama.cpp), Apache 2.0, one
+maintainer, classified Alpha. It was installed from the release wheel into an isolated venv; the
+wheel ships the native kernels, so full Xcode was not needed. Both servers ran the same
+`mlx-community/Qwen3.8-27B-4bit` weights, one after the other, thinking at the model default.
+
+| Test | LM Studio | oMLX |
+|---|---|---|
+| Cold prompt, 30k tokens (time to first token) | 31–33 s (~925 tok/s) | 30–32 s (~943 tok/s) |
+| Cold prompt, 2k tokens | 1.8–2.2 s | 2.2–3.5 s |
+| Generation, single stream | 30–33 tok/s | 28.5–32 tok/s |
+| Follow-up turn on a 30k-token session | 0.7–1.2 s | 0.5–1.0 s |
+| 8 interleaved sessions (8k each), second turn | 0.36–0.55 s, all cached | 0.26–0.37 s for 7 of 8 |
+| New sessions sharing a 16k prefix | 0.69 s | 0.44–0.54 s |
+| Total throughput, 4 parallel streams | 71 tok/s | 69 tok/s |
+| Total throughput, 8 parallel streams | 72 tok/s | 92 tok/s |
+| 4 cold 10k-token chunks at once (wall time) | 58 s | 67 s |
+| Same prompt after a server restart | not tested | 34.8 s → 5.0 s |
+
+What this showed:
+
+- **LM Studio already caches prefixes well**, across at least eight interleaved sessions. oMLX's
+  headline claim (90 s down to 5 s) is not an advantage over LM Studio here.
+- **oMLX wins only past four parallel streams**, because LM Studio loads the model with
+  `--parallel 4`. `LOCAL_CONCURRENCY` is 2. LM Studio at a higher parallel setting was not tested.
+- **Long cold chunks, the `local_summarize_files` pattern, were 9–14% faster on LM Studio.** oMLX
+  processes long prompts one at a time. Freeing 63 GB by unloading gpt-oss-120b did not change
+  oMLX's numbers, so memory pressure was not the cause.
+- **oMLX's SSD cache survives a restart.** That is its one feature LM Studio lacks.
+- **Running both servers side by side is tight on 128 GB.** While LM Studio was busy, oMLX's
+  memory guard unloaded its own model and answered the next request with
+  `507 ... does not fit under the dynamic memory ceiling`. Free memory fell to 18%.
+- **The SSD cache fills quickly**: 40 GB in about 20 minutes of benchmarking.
+- oMLX writes `~/.omlx/bin/omlx-cluster-python` even when `--base-path` points elsewhere.
+
+Not tested: gpt-oss-120b (the copy on the Studio is GGUF, which oMLX's MLX engine does not load).
+
+## 2. Inkling 2 Mini against Qwen3.8-27B
+
+Weights: `lmstudio-community/Inkling-2-Mini-MLX-4bit` (17.3 GB), downloaded with `lms get` and
+still in `~/.lmstudio/models/`.
+
+**LM Studio cannot load it.** MLX runtime 1.14.0 fails with
+`Model type inkling2_loop not supported`. So both models were compared on oMLX, which loads it.
+Qwen's LM Studio and oMLX numbers are within about 5% (section 1), so the speeds should carry
+over once LM Studio supports the model.
+
+### Speed (both on oMLX, MLX 4-bit)
+
+| Test | Qwen3.8-27B | Inkling 2 Mini |
+|---|---|---|
+| Generation, single stream | 28–32 tok/s | 73–90 tok/s |
+| Prompt processing, cold | ~945 tok/s | ~2,540 tok/s |
+| Same ~30k-token document, time to first token | 30–32 s | 14–15 s |
+| Follow-up turn on that session | 0.5–1.1 s | 0.4–0.8 s |
+| One cold ~10k-token chunk plus a 300-token answer | 18.6 s | 7.9 s |
+| Total throughput, 4 parallel streams | 68 tok/s | 115 tok/s |
+| Total throughput, 8 parallel streams | 93 tok/s | 115 tok/s |
+
+Inkling's tokenizer produces about 20% more tokens for the same text, so compare the wall-clock
+rows: roughly 2.2–2.4× faster than Qwen on long inputs.
+
+**Not compared with gpt-oss-120b**, which is the fast model today and decodes at ~96 tok/s (see
+the README). Inkling's 73–90 tok/s decode is no better than that; whether its prompt processing
+is faster than gpt-oss-120b's was not measured. Measure that before making Inkling the fast model.
+
+### Quality (temperature 0, 6,000-token output cap as in `local_codegen`)
+
+| Section | Qwen, thinking on | Qwen, thinking off | Inkling, default effort | Inkling, effort `low` |
+|---|---|---|---|---|
+| Coding (12) | 4/12 on LM Studio, 3/12 on oMLX | 9/12 | 7/12 | 9/12 |
+| Tool calling (12, generic system prompt) | 10/12, 9/12 | 10/12 | 4/12 | 6/12 |
+| Facts planted in ~28k tokens (8) | 8/8 | 8/8 | 8/8 | 8/8 |
+| JSON extraction (4) | 4/4 | 4/4 | 4/4 | 4/4 |
+| Suite time | 34–35 min | 3.7 min | 8.8 min | 3.8 min |
+
+- **Thinking exhausts the output budget.** Every Qwen thinking-on coding failure but one, and
+  all five Inkling default-effort failures, were empty answers with `finish_reason: length`.
+  At temperature 0 Qwen with thinking on is not usable for codegen; with thinking off it is.
+- **Thinking controls differ by server and model.** On LM Studio, Qwen3.8 ignored
+  `reasoning_effort` (`none` and `low`) and `enable_thinking: false` in these probes; on oMLX
+  `reasoning_effort: none` turns its thinking off. Inkling cannot be turned off: its chat
+  template maps `none`/`minimal`/`low`/`medium`/`high` to an effort number, and even at `none`
+  it reasons for about 130 tokens.
+- **The suite is small**, written for this trial, and single-run. Treat differences of one or two
+  tasks as noise.
+
+### Inkling's tool calling, and what fixes it
+
+With a generic "you are a coding agent" prompt, Inkling ignored direct requests and explored
+first (`ls -la`, `cat`) in 7 of its 8 misses, including on a deliberately ambiguous request where
+it should have asked a question. The system prompt is the lever, not reasoning effort:
+
+| System prompt | Inkling | Qwen (thinking off) |
+|---|---|---|
+| Generic | 4/12 | 10/12 |
+| Explicit rules | 8/12 | — |
+| Rules plus five worked examples | 10/12 (same at `low` and `high` effort) | 12/12 |
+
+The rules that worked (full text and examples are in `toolvar.sh`): act at once with the single
+most specific tool; never explore first with `ls`, `cat` or `git status`; pass every stated
+limit, count or timeout as a tool argument; issue independent calls in one turn; call no tool and
+ask one question when the request does not say what to act on.
+
+Inkling's two remaining misses were edits where it searched the file before changing it. A
+harness that requires a read before an edit expects that, so they would not be failures there. Not tested: Inkling driving OpenCode through a multi-step `local_agent_task`.
+
+## Using Inkling 2 Mini as the fast model later
+
+The `fast` role already exists (`LOCAL_MODEL_FAST`; `model_role="fast"` on `local_ask` and
+`local_summarize_files`; `local_research` uses it for its query step). What it would take:
+
+1. **A server that loads it.** Either wait for LM Studio's MLX runtime to support
+   `inkling2_loop` (check with `lms runtime update`, then `lms load inkling-2-mini-mlx`), or run
+   oMLX next to LM Studio and set `LOCAL_LLM_BASE_URL_FAST=http://127.0.0.1:8000/v1`.
+2. **Low reasoning effort for that role**: `LOCAL_REASONING_EFFORT_FAST=low`. At default effort
+   one simple extraction used 1,320 tokens, over the 1,200-token cap of a map call; at `low` the
+   most any used was 513.
+3. **Keep the reasoning reserve.** With a 150-token cap (the `local_research` query step)
+   Inkling returned nothing or a truncated answer at every effort level.
+   `LOCAL_REASONING_RESERVE_CODER=2048` already adds headroom to fast-model calls.
+4. **Watch memory.** gpt-oss-120b (63 GB), Qwen3.8 (16 GB) and Inkling (17 GB) pinned together
+   are about 96 GB before session caches. Load Inkling on demand with a TTL, not pinned.
+5. **Measure it against gpt-oss-120b first** (see the speed caveat above).
+
+Recommendation at the time of writing: wait for LM Studio support, then trial it as the fast
+model at low effort, loaded on demand. Do not move the coder or OpenCode role to it on this
+evidence; Qwen3.8 follows tool instructions more exactly.
+
+## Code change made alongside
+
+`mcp_server/local_agent_mcp.py` now reads three more settings (all empty by default, so behaviour
+is unchanged until they are set):
+
+| Setting | Effect |
+|---|---|
+| `LOCAL_REASONING_EFFORT_FAST` | Reasoning effort for the fast model |
+| `LOCAL_LLM_BASE_URL_FAST` | Server for the fast model |
+| `LOCAL_LLM_BASE_URL_CODER` | Server for the coder model |
+
+Settings are applied by model id, because `chat()` only knows the model. A fast role that shares
+its model id with the general model keeps the general settings, and the coder's settings win
+when fast and coder share a model. On the Studio today fast and general are both gpt-oss-120b,
+so the `_FAST` settings do nothing until `LOCAL_MODEL_FAST` names a different model.
+`local_status` now checks each role against its own server. OpenCode and `10-models.sh` still
+use `LOCAL_LLM_BASE_URL` only, and all servers share `LOCAL_LLM_API_KEY`.
