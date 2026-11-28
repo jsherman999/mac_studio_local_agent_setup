@@ -118,6 +118,9 @@ class Config:
     # OpenAI-compatible server can load. Role settings are applied by model id: see _role_of.
     llm_base_url_coder: str = _env("LOCAL_LLM_BASE_URL_CODER", "").rstrip("/")
     llm_base_url_fast: str = _env("LOCAL_LLM_BASE_URL_FAST", "").rstrip("/")
+    # Role whose model does the bulk reading: local_summarize_files (unless the caller names a
+    # role) and local_web_fetch with a question. "fast" suits a fast model that reads quickly.
+    read_role: str = _env("LOCAL_READ_ROLE", "general") or "general"
     # Extra max_tokens for calls to the coder/fast model, for models that always think (Qwen3.8
     # still reasons briefly with reasoning_effort=none): their hidden reasoning counts against the small budgets of
     # internal calls (research queries 150, eval 600, map 1200) and can starve the answer.
@@ -258,11 +261,19 @@ async def chat(
     t0 = time.monotonic()
     # When memory only fits one model, a JIT load of another model (e.g. OpenCode on the coder while
     # we use the general one) can cancel our load or drop an in-flight request. Retry that once.
+    fallback = False
     for attempt in (1, 2):
         async with _semaphore():
             try:
                 r = await _client().post(f"{base_url}/chat/completions", json=payload, headers=headers)
             except httpx.ConnectError as e:
+                if base_url != CFG.llm_base_url and model != CFG.model_general:
+                    # A role's own server is down (e.g. the fast model's): the work still gets
+                    # done on the general model. local_status shows the server as unreachable.
+                    logging.getLogger("local-agent").warning(
+                        "%s unreachable, using %s for %s", base_url, CFG.model_general, tool)
+                    fallback = True
+                    break
                 raise LocalLLMError(
                     f"Cannot reach local LLM server at {base_url}. Is LM Studio's server running? "
                     f"(`lms server start`). Underlying error: {e}"
@@ -281,6 +292,9 @@ async def chat(
         if not swapped or attempt == 2:
             break
         await asyncio.sleep(3)
+    if fallback:  # outside the semaphore, which the retry takes again
+        return await chat(messages, model=CFG.model_general, max_tokens=max_tokens,
+                          temperature=temperature, tool=tool)
     if r.status_code >= 400:
         raise LocalLLMError(
             f"Local LLM returned HTTP {r.status_code} for model '{model}': {r.text[:500]}. "
@@ -527,6 +541,7 @@ async def local_status() -> str:
     oc = shutil.which(CFG.opencode_bin)
     lines.append(f"OpenCode: {oc or 'NOT FOUND'} (model {CFG.opencode_model})")
     lines.append(f"Allowed roots: {', '.join(map(str, CFG.allowed_roots))}")
+    lines.append(f"Bulk reading (summarize files, web fetch): {CFG.read_role} model")
     lines.append(f"Context budget: {CFG.ctx_chars:,} chars/call, chunk {CFG.chunk_chars:,}, concurrency {CFG.concurrency}")
     return "\n".join(lines)
 
@@ -565,7 +580,7 @@ async def local_summarize_files(
     paths: list[str],
     question: str,
     exclude: list[str] | None = None,
-    model_role: str = "general",
+    model_role: str = "",
     max_answer_tokens: int = 2500,
 ) -> str:
     """Read many files locally and answer a question about them, returning a compact answer with
@@ -578,7 +593,8 @@ async def local_summarize_files(
             Must be under LOCAL_AGENT_ALLOWED_ROOTS. Common junk dirs are skipped.
         question: What you want to know. Be specific about the output you need.
         exclude: Optional fnmatch patterns to skip (e.g. ["*.min.js", "*/tests/*"]).
-        model_role: "general" (default) or "fast" for simple extraction.
+        model_role: "general" or "fast". Leave empty for the configured reading model
+            (LOCAL_READ_ROLE, "general" unless set).
         max_answer_tokens: Cap on the final answer length.
     """
     try:
@@ -596,7 +612,7 @@ async def local_summarize_files(
                 docs.append(Doc(label=f"{fp}:L{first}-{last}", text=_number_lines(part, first)))
                 first = last + 1
         total = sum(len(d.text) for d in docs)
-        ans = await map_reduce(docs, question, model=_model_for(model_role, None),
+        ans = await map_reduce(docs, question, model=_model_for(model_role or CFG.read_role, None),
                                tool="local_summarize_files", max_answer_tokens=max_answer_tokens)
         return ans + _footer(files=len(files), chars_read=f"{total:,}", notes="; ".join(notes[:5]))
     except Exception as e:  # noqa: BLE001
@@ -837,7 +853,7 @@ async def local_web_fetch(url: str, question: str = "", max_chars: int = 200000)
             # text" into "does not exist".
             question += ("\n\nNOTE: only a short amount of page text was available. If the answer is "
                          "not in it, say the page text may be incomplete; do not claim the items are absent.")
-        ans = await map_reduce([Doc(label=url, text=text)], question, model=CFG.model_general,
+        ans = await map_reduce([Doc(label=url, text=text)], question, model=_model_for(CFG.read_role, None),
                                tool="local_web_fetch", max_answer_tokens=1500)
         return ans + _footer(chars_read=f"{len(text):,}",
                              warning="short page text; verify before relying on absence" if short else None)

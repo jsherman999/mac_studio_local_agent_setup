@@ -29,6 +29,7 @@ os.environ["LOCAL_REASONING_EFFORT_CODER"] = "none"
 os.environ["LOCAL_MODEL_FAST"] = "fast-model"          # a distinct fast model on its own server
 os.environ["LOCAL_REASONING_EFFORT_FAST"] = "minimal"
 os.environ["LOCAL_LLM_BASE_URL_FAST"] = "http://fast.example:8000/v1/"
+os.environ["LOCAL_READ_ROLE"] = "fast"                 # bulk reading goes to the fast model
 
 spec = importlib.util.spec_from_file_location(
     "lam", Path(__file__).resolve().parents[1] / "mcp_server" / "local_agent_mcp.py")
@@ -39,10 +40,13 @@ spec.loader.exec_module(lam)
 calls: list[str] = []
 efforts: dict[str, str | None] = {}
 hosts: dict[str, str] = {}
+down: set[str] = set()   # hosts that refuse connections
 
 
 def handler(req: httpx.Request) -> httpx.Response:
     url = str(req.url)
+    if req.url.host in down:
+        raise httpx.ConnectError("connection refused", request=req)
     if url.endswith("/models") and req.url.host == "fast.example":
         return httpx.Response(200, json={"data": [{"id": lam.CFG.model_fast}]})
     if url.endswith("/models"):
@@ -158,6 +162,26 @@ async def main() -> int:
     out = text_of(await lam.mcp.call_tool("local_summarize_files",
                                           {"paths": [str(TMP / "src")], "question": "where is NEEDLE?"}))
     check("summarize map-reduce", "map" in calls and "reduce" in calls and "files=6" in out, out + str(calls))
+
+    hosts.clear()
+    await lam.mcp.call_tool("local_summarize_files", {"paths": [str(TMP / "src")], "question": "where is NEEDLE?"})
+    check("bulk reading uses the configured read role", set(hosts) == {"fast-model"}, str(hosts))
+    hosts.clear()
+    await lam.mcp.call_tool("local_summarize_files",
+                            {"paths": [str(TMP / "src")], "question": "where is NEEDLE?", "model_role": "general"})
+    check("an explicit model_role overrides the read role", set(hosts) == {lam.CFG.model_general}, str(hosts))
+    hosts.clear()
+    down.add("fast.example")
+    out = text_of(await lam.mcp.call_tool("local_ask", {"prompt": "hi", "model_role": "fast"}))
+    check("a role whose own server is down falls back to the general model",
+          out.startswith("final answer") and set(hosts) == {lam.CFG.model_general}, out + str(hosts))
+    out = text_of(await lam.mcp.call_tool("local_status", {}))
+    check("status reports the unreachable server", "UNREACHABLE" in out, out)
+    down.clear()
+    down.add("127.0.0.1")
+    out = text_of(await lam.mcp.call_tool("local_ask", {"prompt": "hi"}))
+    check("the default server being down is still an error", "Cannot reach local LLM server" in out, out)
+    down.clear()
 
     out = text_of(await lam.mcp.call_tool("local_summarize_files", {"paths": ["/etc/passwd"], "question": "q"}))
     check("allow-list enforced", "outside LOCAL_AGENT_ALLOWED_ROOTS" in out, out)

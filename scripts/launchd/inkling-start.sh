@@ -1,0 +1,13 @@
+#!/bin/bash
+# Run by com.local-agent.inkling-server (and usable by hand): start the OpenAI-style wrapper for
+# the erisinky Metal engine. INKLING_* settings come from the local-agent env file. Stays in the
+# foreground; launchd restarts it if it exits.
+set -u
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+ENV="$HOME/.config/local-agent/local-agent.env"
+[[ -f "$ENV" ]] || ENV="$REPO/config/local-agent.env.example"
+for k in INKLING_BIN INKLING_GGUF INKLING_HOST INKLING_PORT INKLING_MODEL_ID INKLING_CTX INKLING_EFFORT INKLING_TIMEOUT; do
+  v=$(sed -n "s/^$k=//p" "$ENV" | tail -1)
+  [[ -n "$v" ]] && export "$k=$v"
+done
+exec /usr/bin/python3 "$REPO/inkling_server/server.py"
