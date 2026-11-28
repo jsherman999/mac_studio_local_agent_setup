@@ -60,7 +60,7 @@ make verify                                              # check every layer
 | `local_agent_task` | `task, repo_path, [use_worktree], [timeout_s], [model]` | Running OpenCode in a new git worktree and branch |
 | `local_usage_report` | `[days]` | Tokens processed locally, grouped by tool |
 
-- `model_role` is `general` (gpt-oss-120b, the default), `coder` (Qwen3.8-27B; it thinks briefly first and decodes at ~33 tok/s, so single calls take ~10–30 s), or `fast` (gpt-oss-120b, which is about three times faster).
+- `model_role` is `general` (gpt-oss-120b, the default), `coder` (Qwen3.8-27B; it thinks briefly first and decodes at ~33 tok/s, so single calls take ~10–30 s), or `fast` (Inkling 2 Mini on the Metal engine since 28 November 2026; gpt-oss-120b if that server is not installed or is down). With `LOCAL_READ_ROLE=fast`, as on the Studio, `local_summarize_files` and `local_web_fetch` questions also go to the fast model unless `model_role` says otherwise.
 - `time_range` is `day`, `week`, `month`, or `year`.
 - File tools only read under `LOCAL_AGENT_ALLOWED_ROOTS` (here `~/src:~/data:~/Documents:~/ccode`).
 

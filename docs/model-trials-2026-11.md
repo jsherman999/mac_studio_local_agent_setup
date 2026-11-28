@@ -13,6 +13,9 @@ it yet and it was not compared with gpt-oss-120b, the current fast model. The MC
 per-role server and reasoning-effort settings so that a fast model like Inkling can be slotted in
 later without code changes.
 
+**Update, 28 November:** section 3 records a third trial, Inkling 2 Mini on the erisinky Metal
+engine, after which the Studio's fast role and bulk reading were moved to it.
+
 ## How to rerun
 
 The scripts are in `tools/model-trials/` (stdlib Python, any OpenAI-compatible server):
@@ -183,3 +186,69 @@ when fast and coder share a model. On the Studio today fast and general are both
 so the `_FAST` settings do nothing until `LOCAL_MODEL_FAST` names a different model.
 `local_status` now checks each role against its own server. OpenCode and `10-models.sh` still
 use `LOCAL_LLM_BASE_URL` only, and all servers share `LOCAL_LLM_API_KEY`.
+
+## 3. Inkling 2 Mini on the erisinky Metal engine (28 November 2026)
+
+[erisinky](https://github.com/Eriskii/erisinky) (commit `4be5bed`, GPL-3.0-or-later) is a
+from-scratch Rust + Metal engine for Inkling 2 Mini that reads the Q4_K_M GGUF directly. It was
+built on the Studio and compared with LM Studio loading the same GGUF (llama.cpp runtime 2.80.1)
+and with gpt-oss-120b, the fast model at the time. The CUDA port
+[inky-lambda](https://github.com/antstanley/inky-lambda) does not run on a Mac.
+
+### Speed (same four prompts, up to 256 tokens generated)
+
+Read is prompt ingestion in tok/s, write is generation in tok/s.
+
+| Prompt | Metal engine | LM Studio, same GGUF | gpt-oss-120b |
+|---|---|---|---|
+| 2.4K tokens | 4,456 read / 97 write | 585 / 41 | 376 / 53 |
+| 7.6K | 4,490 / 91 | 545 / 40 | 662 / 43 |
+| 16.6K | 4,259 / 82 | 461 / 39 | 615 / 36 |
+| 45K | 3,647 / 63 | 334 / 36 | 434 / 24 |
+| 45K, total time | 16.5 s | 143 s | 93 s |
+
+The LM Studio and gpt-oss read speeds are prompt tokens over time to first token. The engine's
+batch mode gave 233 tok/s across 8 streams and 864 tok/s across 32 streams sharing one
+7.6K-token prefix. Load time is about 5 s cold and 0.3 s with the file cached.
+
+### Quality (the suite from section 2, through a one-process-per-request wrapper)
+
+| | Coding | Planted facts | JSON extraction |
+|---|---|---|---|
+| Metal engine, effort low | 10/12 | 8/8 | 4/4 |
+| Metal engine, effort none | 10/12 | 8/8 | 4/4 |
+| Inkling on oMLX, effort low (section 2) | 9/12 | 8/8 | 4/4 |
+
+Tool calling was not tested: the engine has no tool-call interface. Effort `none` still thinks
+for about 100 tokens, and used more tokens overall than `low`.
+
+### Cartridges (`inkling-ikv`, commit `ab18bc6`)
+
+A cartridge is a file's attention cache computed once and stored on disk. For
+`local_agent_mcp.py` (16.6K tokens), time to first token was 0.3 s from a cartridge against 3.9 s
+for a raw read. Four of five factual questions were answered correctly from every cartridge
+variant and from the raw read; the fifth ran out of its 300-token limit in every variant. The
+cost is disk: the 47 KB file became 180 MB (116 MB at 3-bit), and packing takes as long as one
+raw read. At this machine's read speed that is not worth it yet, so cartridges are not used.
+
+Not tested: the sparse 256K to 1M context mode and the `inkling-ikv` coding agent.
+
+### What was adopted
+
+`inkling_server/server.py` wraps the engine in an OpenAI-style endpoint, and the Studio's fast
+role and bulk reading now go to it (README, "Inkling 2 Mini on the erisinky Metal engine as the
+fast model"). Measured through the MCP tools on the Studio after the switch:
+
+| Call | Inkling (fast) | gpt-oss-120b (general) |
+|---|---|---|
+| `local_summarize_files`, one 57K-char file, single pass | 24 s | 36 s |
+| `local_summarize_files`, this repo (41 files, 261K chars, 43 map calls) | 199 s | 222 s |
+| `local_ask`, one-line extraction | 2 s | not measured |
+
+The map-reduce case gains little because the wrapper runs one request at a time while LM Studio
+runs gpt-oss map calls in parallel. Two engine processes at once did not help: each took longer
+to load and free memory fell to 20%. The remaining gains need either fewer, larger map
+calls or a server built on the engine's batch mode.
+
+The wrapper has no tool calling and no incremental streaming. If it is down, fast-model calls
+fall back to the general model.

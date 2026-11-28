@@ -308,6 +308,46 @@ benchmark scripts are in `tools/model-trials/`. `LOCAL_REASONING_EFFORT_FAST`,
 `LOCAL_LLM_BASE_URL_FAST` and `LOCAL_LLM_BASE_URL_CODER` were added so a fast model on a second
 server can be configured without code changes.
 
+### Inkling 2 Mini on the erisinky Metal engine as the fast model (Studio, November 2026)
+
+[erisinky](https://github.com/Eriskii/erisinky) is a Rust + Metal engine written for Inkling 2
+Mini. On the Studio it read prompts at 3,600 to 4,500 tok/s and wrote at 63 to 97 tok/s; a
+45K-token prompt with a 256-token answer took 16.5 s, against 93 s on gpt-oss-120b and 143 s for
+the same weights in LM Studio. Quality on the small suite matched the earlier runs (coding 10/12,
+planted facts 8/8, extraction 4/4). Details are in section 3 of
+[docs/model-trials-2026-11.md](docs/model-trials-2026-11.md).
+
+The engine has no API, so `inkling_server/server.py` puts an OpenAI-style endpoint in front of
+it. `make inkling` builds the engine at a pinned commit into `~/.local/share/local-agent/inkling`,
+downloads the weights through LM Studio if needed, and installs the
+`com.local-agent.inkling-server` login agent on `127.0.0.1:8766`. The Studio then runs with:
+
+```
+LOCAL_MODEL_FAST=inkling-2-mini-metal
+LOCAL_LLM_BASE_URL_FAST=http://127.0.0.1:8766/v1
+LOCAL_REASONING_EFFORT_FAST=low
+LOCAL_READ_ROLE=fast
+```
+
+`LOCAL_READ_ROLE=fast` sends `local_summarize_files` (unless the caller passes `model_role`) and
+`local_web_fetch` questions to the fast model. gpt-oss-120b stays the general model and
+Qwen3.8-27B the coder. What to know:
+
+- **One request at a time.** The wrapper starts one engine process per request (about 0.4 s
+  while the weights are in the file cache) and queues the rest. A single large read is much
+  faster than before; a map-reduce over many small files was only about 10% faster (199 s
+  against 222 s for this repo), because gpt-oss-120b runs its map calls in parallel.
+- **No tool calling**, and `stream=true` returns the finished answer as one chunk.
+- **Fallback.** If the server is down, fast-model calls go to the general model and
+  `local_status` shows the server as unreachable.
+- **Memory.** Nothing stays loaded between requests, but macOS keeps the 16 GB weights file in
+  its cache while memory allows. Two engine processes at once were slower and used twice the
+  memory, so the wrapper never runs two.
+- **The engine is young** (first published November 2026, one author, GPL-3.0-or-later). It is
+  built from source, not copied into this repo. To go back, set `LOCAL_MODEL_FAST` to
+  `openai/gpt-oss-120b`, `LOCAL_READ_ROLE` to `general`, and run
+  `launchctl bootout gui/$(id -u)/com.local-agent.inkling-server`.
+
 ## Using it
 
 [docs/USAGE.md](docs/USAGE.md) covers what runs on the Studio and every way to use the local
@@ -389,9 +429,10 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 
 ```
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
+inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine (optional)
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists
 claude/                         CLAUDE.md policy, subagent, Read hook + settings snippet
-scripts/00..50-*.sh             phased, idempotent setup
+scripts/00..50-*.sh             phased, idempotent setup (15-inkling.sh is optional: `make inkling`)
 scripts/launchd/                start scripts the LaunchAgents run (retry, log, re-pin models)
 tools/local-tool                call any MCP tool from the shell (no Claude needed)
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
@@ -399,6 +440,7 @@ tools/model-trials/             speed and quality benchmarks for comparing serve
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)
+tests/test_inkling_server.py    inkling_server against a fake engine (no models needed)
 tests/smoke_stdio.py            live smoke test over stdio (status + one ask)
 tests/live_e2e.py               live test of every tool against the real stack
 ```
