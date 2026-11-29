@@ -16,6 +16,10 @@ later without code changes.
 **Update, 28 November:** section 3 records a third trial, Inkling 2 Mini on the erisinky Metal
 engine, after which the Studio's fast role and bulk reading were moved to it.
 
+**Update, 29 November:** section 4 adds tool calling to the Inkling server and compares the three
+models on multi-step tool work. Inkling finished more of those tasks than gpt-oss-120b; nothing
+was re-routed on that evidence yet.
+
 ## How to rerun
 
 The scripts are in `tools/model-trials/` (stdlib Python, any OpenAI-compatible server):
@@ -25,8 +29,10 @@ The scripts are in `tools/model-trials/` (stdlib Python, any OpenAI-compatible s
 | `bench.py NAME BASE_URL MODEL OUT.json [tests]` | Speed: cold prompts, follow-up turns, interleaved sessions, parallel streams, parallel long chunks, cache survival across a restart |
 | `quality.py NAME BASE_URL MODEL OUT.json` | 12 coding tasks run against hidden tests, 12 single-turn tool-calling prompts, 8 facts planted in a ~28k-token context, 4 JSON extractions. `QUALITY_EXTRA='{"reasoning_effort":"low"}'` adds request fields; `QUALITY_SECTIONS=tools` limits sections; `QUALITY_TOOL_SYS` replaces the tool-calling system prompt |
 | `toolvar.sh` | The tool-calling prompts under four system prompts and three reasoning efforts |
+| `agent_eval.py NAME BASE_URL MODEL OUT.json` | Eight small repository tasks worked through six tools over several turns, each scored by a check the model never sees (section 4). `AGENT_EXTRA` adds request fields, `AGENT_RUNS=3` repeats with sampling, `AGENT_TASKS` picks tasks |
 
-`quality.py --selftest` checks the hidden tests against reference solutions. Raw results from
+`quality.py --selftest` and `agent_eval.py --selftest` check the hidden tests against reference
+solutions. Raw results from
 these runs are on the Studio in `~/omlx-trial/` (not in the repo), along with the oMLX 0.8.4 venv.
 To start oMLX there again:
 
@@ -219,7 +225,7 @@ batch mode gave 233 tok/s across 8 streams and 864 tok/s across 32 streams shari
 | Metal engine, effort none | 10/12 | 8/8 | 4/4 |
 | Inkling on oMLX, effort low (section 2) | 9/12 | 8/8 | 4/4 |
 
-Tool calling was not tested: the engine has no tool-call interface. Effort `none` still thinks
+Tool calling was not tested in this trial (section 4 adds and tests it). Effort `none` still thinks
 for about 100 tokens, and used more tokens overall than `low`.
 
 ### Cartridges (`inkling-ikv`, commit `ab18bc6`)
@@ -250,5 +256,102 @@ runs gpt-oss map calls in parallel. Two engine processes at once did not help: e
 to load and free memory fell to 20%. The remaining gains need either fewer, larger map
 calls or a server built on the engine's batch mode.
 
-The wrapper has no tool calling and no incremental streaming. If it is down, fast-model calls
-fall back to the general model.
+The wrapper has no incremental streaming (tool calling was added on 29 November, section 4). If
+it is down, fast-model calls fall back to the general model.
+
+## 4. Tool calling for Inkling, and a capability comparison (29 November)
+
+Two questions: can the Inkling server call tools well enough to drive an agent, and is Inkling
+better than gpt-oss-120b at anything besides speed?
+
+### Tool calling in the Inkling server
+
+The engine has a `--raw` mode that takes a prompt with the model's control tokens already in it.
+`inkling_server/server.py` now always uses it and writes the conversation the way the chat
+template stored in the GGUF does, so the model sees the format it was trained on:
+
+- `tools` are declared in a `tool_declare` system message; the model's tool invocations come back
+  as OpenAI `tool_calls`, several per turn when it issues them.
+- Earlier assistant tool calls and `tool` results in the history are written as real turns
+  (before this, a conversation was flattened into one transcript).
+- Each call is checked against the declared tools: known name, JSON object arguments, required
+  arguments present, basic types. A turn that fails is shown its errors as tool results and
+  regenerated once (`INKLING_TOOL_RETRIES`). In the runs below 20 of 313 requests needed that,
+  nearly all for one mistake (`run_python` called without its `path`), and no invalid call
+  reached the test harness.
+- The server remembers the reasoning behind each tool-calling turn and puts it back into the
+  history, because clients do not send it back. Without it Inkling repeated one call until the step
+  limit on some tasks; with it the pass rate rose from 26/32 to 30/32.
+- Text that looks like a control token (`<|end_message|>` in a document or tool result) is
+  defused with a zero-width space, so file contents cannot open or close messages.
+- `tool_choice` `required` or a named function is passed on as an instruction. Output is not
+  grammar-constrained, so it is not a guarantee.
+
+OpenCode ran a bug-fix task through this server in one trial (4 steps, 3 tool calls, both
+bugs fixed, tests passing). That is a smoke test, not an evaluation.
+
+### What the comparison measured
+
+`agent_eval.py` gives every model the same system prompt, the same six tools (list, read, write,
+replace, run tests, run a script) and the same eight tasks: fix a bug and a sibling bug, rename a
+function across files, add a command-line flag, find a cause in another module, implement a
+parser from a written spec, analyse a log too long to read, meet six requirements at once, fix two
+unrelated bugs. A task passes when a check the model never sees succeeds afterwards. Each model
+ran every task four times: once at temperature 0 and three times at 0.7. Limits: 20 steps and
+8,000 output tokens per turn. All three were served as configured on the Studio (gpt-oss-120b and
+Qwen3.8-27B on LM Studio at their default effort, Inkling on the Metal engine).
+
+| | Tasks passed (of 32) | Time per task | Said it was done but had failed |
+|---|---|---|---|
+| Inkling 2 Mini, effort low | 30 | 35 s | 2 |
+| Qwen3.8-27B (thinking on) | 27 | 139 s | 3 |
+| gpt-oss-120b, default effort | 17 | 11 s | 15 |
+| Inkling 2 Mini, effort high (8 runs) | 7 of 8 | 99 s | 0 |
+| gpt-oss-120b, effort high (8 runs) | 5 of 8 | 265 s | 1 |
+
+- **gpt-oss-120b stops early.** It failed the rename, the spec parser and the log report in all
+  four runs at default effort: it left a caller on the old name, skipped rules of the spec, and
+  wrote an empty report, each time reporting success after about six tool calls. High effort fixed
+  the parser and the report but took 24 times as long and failed two tasks it had passed before.
+- **Inkling and Qwen are close.** Three tasks of 32 is within the noise of a suite this size.
+  Qwen failed the same edge case of one task (`slugify`) in all four runs; Inkling failed it
+  twice. Inkling took a quarter of the time.
+- **Malformed tool calls were not what separated them**: none for gpt-oss-120b in 195 calls, one
+  for Qwen in 373, none for Inkling in 369 after the server's own retry.
+- **Higher effort did not help Inkling here.** At `high` it spent four times the tokens, ran out
+  of output budget in five turns and passed one task fewer.
+
+The single-turn suite from section 2, for comparison (one run each, temperature 0):
+
+| | Coding (12) | One-shot tool choice (12) | Planted facts (8) | JSON extraction (4) |
+|---|---|---|---|---|
+| gpt-oss-120b | 10 | 11 | 8 | 4 |
+| Inkling 2 Mini, effort low, Metal engine | 10 | 5 (8 with `INKLING_TOOL_SYSTEM`) | 8 | 4 |
+| Qwen3.8-27B, thinking on (section 2) | 4 | 10 | 8 | 4 |
+
+Inkling's one-shot misses are the habit recorded in section 2: it lists or greps before acting.
+That costs points when a single call is scored and costs nothing in a multi-step task, where
+looking first is correct. `INKLING_TOOL_SYSTEM` (text sent only with tool requests; the wording is
+in `config/local-agent.env.example`) is the lever for one-shot use and is off by default.
+
+### What this does and does not show
+
+- The eight tasks are small, written for this trial, and Python only. Read differences of two or
+  three tasks as noise. The gpt-oss-120b gap is larger than that and comes from the same three
+  tasks every time.
+- One hidden case is stricter than its task text: `two_bugs` checks a fractional timeout, which
+  an `int()` conversion fails. It cost gpt-oss-120b one run and Inkling none.
+- Nothing here measures what the general role mostly does in this setup: answering from sources
+  in `local_research`, describing data in `local_analyze_data`, long-form explanation. On the
+  single-turn sections gpt-oss-120b and Inkling were level.
+- Inkling ran as 4-bit weights at low effort; published scores are usually for full-precision
+  weights at high effort, so they are not a prediction for this machine.
+
+### Outcome
+
+No routing changed. In this setup models only call tools inside `local_agent_task` (OpenCode),
+which uses Qwen3.8-27B, so the finding that matters is Inkling against Qwen there: a similar pass
+rate at a quarter of the time. Before switching `OPENCODE_MODEL`, run `tests/live_e2e.py` and a
+handful of real `local_agent_task` jobs with Inkling as the OpenCode model (add a provider with
+base URL `http://127.0.0.1:8766/v1` to `~/.config/opencode/opencode.json`). Raw results are on
+the Studio in `~/inkling-trial/ev/`.

@@ -63,6 +63,9 @@ spec = importlib.util.spec_from_file_location(
 srv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srv)
 srv.Handler.log_message = lambda *a, **k: None
+PROMPTS = TMP / "prompts"  # the server writes its prompt files here, apart from any live server's
+PROMPTS.mkdir()
+tempfile.tempdir = str(PROMPTS)
 httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -215,6 +218,17 @@ check("earlier tool calls and their results are written in the model's format",
       '«message_model»read_file«content_invoke_tool_json»{"name":"read_file","args":{"path":"a.txt"}}«end_message»'
       '«content_model_end_sampling»«message_tool»read_file«content_text»file body«end_message»]' in text, d)
 
+st, d, c = tools_ask("CALLTWO")
+first = c["message"]["tool_calls"]
+back = [{"role": "user", "content": "go"}, {"role": "assistant", "content": "", "tool_calls": first},
+        {"role": "tool", "tool_call_id": first[0]["id"], "content": "r1"},
+        {"role": "tool", "tool_call_id": first[1]["id"], "content": "r2"}]
+st, d = call("/v1/chat/completions", {"messages": back, "tools": TOOLS})
+text = d["choices"][0]["message"]["content"]
+check("the reasoning behind earlier tool calls is put back into the history",
+      "«message_user»«content_text»go«end_message»«message_model»«content_thinking»let me think«end_message»"
+      "«message_model»read_file«content_invoke_tool_json»" in text and "«message_tool»grep«content_text»r2" in text, text)
+
 st, d = ask("OVERFLOW")
 check("a full context is a 400 the caller can read", st == 400 and d["error"]["code"] == "context_length_exceeded", d)
 st, d = ask("CRASH")
@@ -246,7 +260,7 @@ check("a missing engine binary is a 503", st == 503 and d["error"]["code"] == "e
 st, d = call("/health")
 check("health reports the missing binary", st == 503, d)
 
-leftovers = [p for p in Path(tempfile.gettempdir()).glob("inkling-prompt-*")]
+leftovers = list(PROMPTS.iterdir())
 check("prompt files are removed", not leftovers, leftovers)
 print("\nALL PASSED" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

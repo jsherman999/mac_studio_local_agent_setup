@@ -21,6 +21,11 @@ present, basic types); a turn that fails the check is shown its errors and regen
 INKLING_TOOL_RETRIES times. Output is not grammar-constrained, so `tool_choice` "required" or a
 named function is an instruction to the model, not a guarantee.
 
+Reasoning between tool calls: clients send an assistant turn back with its tool calls but without
+the reasoning that led to them. Inkling was seen to loop on one call when its history lacked that
+reasoning, so the server remembers the reasoning of each turn that made tool calls (by call id, in
+memory, the last INKLING_REASONING_CACHE turns) and writes it back into the history.
+
 Not supported: incremental streaming (stream=true sends the finished answer as one chunk), images.
 
 Settings (environment):
@@ -32,6 +37,7 @@ Settings (environment):
   INKLING_EFFORT        reasoning effort when a request names none: none|minimal|low|medium|high (low)
   INKLING_TIMEOUT       seconds before a run is killed   (900)
   INKLING_TOOL_RETRIES  regenerations after an invalid tool call (1)
+  INKLING_REASONING_CACHE  tool-calling turns whose reasoning is remembered; 0 = off (2000)
   INKLING_TOOL_SYSTEM   extra system text sent only with requests that declare tools (empty)
 """
 from __future__ import annotations
@@ -57,6 +63,7 @@ EFFORT = os.environ.get("INKLING_EFFORT") or "low"
 TIMEOUT = float(os.environ.get("INKLING_TIMEOUT") or 900)
 TOOL_RETRIES = int(os.environ.get("INKLING_TOOL_RETRIES") or 1)
 TOOL_SYSTEM = os.environ.get("INKLING_TOOL_SYSTEM") or ""
+REASONING_CACHE = int(os.environ.get("INKLING_REASONING_CACHE") or 2000)
 
 EFFORTS = {"none": 0.0, "minimal": 0.1, "low": 0.2, "medium": 0.7, "high": 0.9, "xhigh": 0.99, "max": 0.99}
 MAX_BODY = 64 * 1024 * 1024
@@ -70,6 +77,8 @@ _NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 _JSON_TYPES = {"string": str, "boolean": bool, "object": dict, "array": list}
 END, EOS, MODEL = "<|end_message|>", "<|content_model_end_sampling|>", "<|message_model|>"
 _GPU = threading.Lock()
+_reasoning: dict[str, str] = {}  # first tool-call id of a turn -> that turn's reasoning, oldest first
+_reasoning_lock = threading.Lock()
 _started = int(time.time())
 
 
@@ -193,6 +202,9 @@ def render_prompt(body: dict) -> tuple[str, list[dict]]:
             for tc, (name, _) in zip(m.get("tool_calls") or [], calls):
                 call_names[tc.get("id")] = name
             thinking = m.get("reasoning_content")
+            if not thinking and calls:
+                with _reasoning_lock:
+                    thinking = _reasoning.get(str((m["tool_calls"][0] or {}).get("id")))
             if isinstance(thinking, str) and thinking:
                 out.append(f"{MODEL}<|content_thinking|>{_safe(thinking)}{END}")
             for p in parts:
@@ -339,13 +351,14 @@ def run_engine(prompt: str, body: dict) -> tuple[str, dict]:
 def complete(body: dict) -> dict:
     prompt, specs = render_prompt(body)
     gen = queued = run = 0.0
-    retries = 0
+    retries, problems = 0, []
     while True:
         raw, st = run_engine(prompt, body)
         gen, queued, run = gen + st["gen"], queued + st["queued_s"], run + st["run_s"]
         out = parse_output(raw, specs)
         cut = st["gen"] >= st["limit"]
         bad = [c for c in out["calls"] if c["error"]]
+        problems += [f"{c['name']}: {c['error']}" for c in bad]
         if not bad or cut or retries >= TOOL_RETRIES:
             break
         # Show the model its own turn and what was wrong with it, as tool results, and let it try again.
@@ -362,6 +375,11 @@ def complete(body: dict) -> dict:
     if calls:
         message["tool_calls"] = [{"id": "call_" + uuid.uuid4().hex[:12], "type": "function",
                                   "function": {"name": c["name"], "arguments": _compact(c["args"])}} for c in calls]
+        if out["thinking"] and REASONING_CACHE > 0:
+            with _reasoning_lock:
+                _reasoning[message["tool_calls"][0]["id"]] = out["thinking"]
+                while len(_reasoning) > REASONING_CACHE:
+                    del _reasoning[next(iter(_reasoning))]
     return {
         "id": f"chatcmpl-inkling-{int(time.time() * 1000)}",
         "object": "chat.completion",
@@ -372,7 +390,7 @@ def complete(body: dict) -> dict:
         # completion_tokens includes the reasoning, as the engine counts it against max_tokens
         "usage": {"prompt_tokens": st["prompt"], "completion_tokens": int(gen), "total_tokens": st["prompt"] + int(gen)},
         "timings": {"queued_s": round(queued, 3), "run_s": round(run, 3), "prefill_tok_s": st["prefill_tok_s"],
-                    "decode_tok_s": st["decode_tok_s"], "tool_retries": retries,
+                    "decode_tok_s": st["decode_tok_s"], "tool_retries": retries, "tool_problems": problems[:8],
                     "invalid_tool_calls": len(out["calls"]) - len(calls)},
     }
 
@@ -438,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s done prompt=%d gen=%d run=%.1fs queued=%.1fs finish=%s tool_retries=%d\n" % (
             time.strftime("%F %T"), result["usage"]["prompt_tokens"], result["usage"]["completion_tokens"],
             t["run_s"], t["queued_s"], result["choices"][0]["finish_reason"], t["tool_retries"]))
+        for problem in t["tool_problems"]:  # tool and reason only, never the arguments
+            sys.stderr.write("%s invalid tool call: %s\n" % (time.strftime("%F %T"), problem[:200]))
 
     def _stream(self, result: dict) -> None:
         """The finished answer as server-sent events: one content chunk, then the finish chunk."""

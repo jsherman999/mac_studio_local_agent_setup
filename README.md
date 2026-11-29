@@ -337,7 +337,13 @@ Qwen3.8-27B the coder. What to know:
   while the weights are in the file cache) and queues the rest. A single large read is much
   faster than before; a map-reduce over many small files was only about 10% faster (199 s
   against 222 s for this repo), because gpt-oss-120b runs its map calls in parallel.
-- **No tool calling**, and `stream=true` returns the finished answer as one chunk.
+- **Tool calling** (added 29 November). Prompts are written in the model's own chat format, so
+  `tools`, `tool_calls` and tool results work as with any OpenAI-style server. Invalid calls are
+  checked and regenerated once, and the reasoning behind earlier calls is kept in the history.
+  On eight multi-step repository tasks run four times each, Inkling passed 30 of 32, Qwen3.8-27B
+  27 and gpt-oss-120b 17, at 35 s, 139 s and 11 s per task (section 4 of the trial notes).
+  Nothing in this setup sends tool calls to Inkling yet; OpenCode still uses Qwen.
+- `stream=true` returns the finished answer as one chunk.
 - **Fallback.** If the server is down, fast-model calls go to the general model and
   `local_status` shows the server as unreachable.
 - **Memory.** Nothing stays loaded between requests, but macOS keeps the 16 GB weights file in
@@ -436,7 +442,7 @@ scripts/00..50-*.sh             phased, idempotent setup (15-inkling.sh is optio
 scripts/launchd/                start scripts the LaunchAgents run (retry, log, re-pin models)
 tools/local-tool                call any MCP tool from the shell (no Claude needed)
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
-tools/model-trials/             speed and quality benchmarks for comparing servers and models
+tools/model-trials/             speed, quality and multi-step agent benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)

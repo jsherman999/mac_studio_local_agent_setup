@@ -6,7 +6,7 @@ set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 ENV="$HOME/.config/local-agent/local-agent.env"
 [[ -f "$ENV" ]] || ENV="$REPO/config/local-agent.env.example"
-for k in INKLING_BIN INKLING_GGUF INKLING_HOST INKLING_PORT INKLING_MODEL_ID INKLING_CTX INKLING_EFFORT INKLING_TIMEOUT; do
+for k in INKLING_BIN INKLING_GGUF INKLING_HOST INKLING_PORT INKLING_MODEL_ID INKLING_CTX INKLING_EFFORT INKLING_TIMEOUT INKLING_TOOL_RETRIES INKLING_TOOL_SYSTEM INKLING_REASONING_CACHE; do
   v=$(sed -n "s/^$k=//p" "$ENV" | tail -1)
   [[ -n "$v" ]] && export "$k=$v"
 done
