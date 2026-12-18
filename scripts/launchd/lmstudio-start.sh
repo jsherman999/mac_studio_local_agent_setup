@@ -8,6 +8,8 @@ ENV="$HOME/.config/local-agent/local-agent.env"
 [[ -f "$ENV" ]] || ENV="$REPO/config/local-agent.env.example"
 get() { sed -n "s/^$1=//p" "$ENV" | tail -1; }
 LMS="$HOME/.lmstudio/bin/lms"
+# A leftover mini LaunchAgent must never take the Studio's Nano port.
+[[ "$(get LOCAL_LLM_ENGINE)" == llama.cpp ]] && exit 0
 PORT=$(get LOCAL_LLM_BASE_URL | sed -E 's#^[a-z]+://[^:/]+:([0-9]+).*#\1#')
 GENERAL=$(get LOCAL_MODEL_GENERAL); CODER=$(get LOCAL_MODEL_CODER)
 CTX=$(get LOCAL_MODEL_CTX); CTX=${CTX:-65536}

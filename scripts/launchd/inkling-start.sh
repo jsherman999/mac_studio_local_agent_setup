@@ -10,4 +10,7 @@ for k in INKLING_BIN INKLING_GGUF INKLING_HOST INKLING_PORT INKLING_MODEL_ID INK
   v=$(sed -n "s/^$k=//p" "$ENV" | tail -1)
   [[ -n "$v" ]] && export "$k=$v"
 done
+if [[ -z "${INKLING_GGUF:-}" && -f "$HOME/.local/share/local-agent/inkling/Inkling-2-Mini-Q4_K_M.gguf" ]]; then
+  export INKLING_GGUF="$HOME/.local/share/local-agent/inkling/Inkling-2-Mini-Q4_K_M.gguf"
+fi
 exec /usr/bin/python3 "$REPO/inkling_server/server.py"

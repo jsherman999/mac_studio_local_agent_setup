@@ -15,7 +15,7 @@ grep -q 'brew shellenv' "$HOME/.zprofile" 2>/dev/null || echo 'eval "$(/opt/home
 
 log "Core packages"
 brew install git jq uv node podman ripgrep fd htop
-brew install --cask lm-studio || true
+if [[ "$(env_get LOCAL_LLM_ENGINE)" == lmstudio ]]; then brew install --cask lm-studio; fi
 
 # Leave ~16 GB for macOS; the rest may be wired to the GPU for model weights + KV cache.
 # Below 64 GB, total-16 GB would be *lower* than macOS's default (~2/3 of RAM), so keep 8 GB.
@@ -40,4 +40,4 @@ install_agent com.local-agent.lock-at-login next-login
 sysadminctl -screenLock status 2>&1 | grep -q immediate \
   || warn "Screen lock is delayed; for lock-at-login run: sysadminctl -screenLock immediate -password -"
 
-log "Done. Open LM Studio once (GUI) to finish first-run, then run 10-models.sh"
+log "Done. Run make models for the Studio, or make poc for the mini."

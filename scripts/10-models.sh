@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Phase 2: LM Studio headless server + model downloads (MLX builds where available).
+# Phase 2. The Studio runs dedicated llama.cpp and Inkling services.
 source "$(dirname "$0")/lib.sh"
 need_macos
+if [[ "$(env_get LOCAL_LLM_ENGINE)" == llama.cpp ]]; then
+  exec "$REPO_ROOT/scripts/11-studio.sh"
+fi
+# LM Studio is used by the Mac mini profile.
 LMS="$HOME/.lmstudio/bin/lms"
 [[ -x "$LMS" ]] || die "lms CLI not found. Open LM Studio once, then: ~/.lmstudio/bin/lms bootstrap"
 "$LMS" bootstrap >/dev/null 2>&1 || true

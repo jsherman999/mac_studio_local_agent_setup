@@ -30,11 +30,19 @@ async def main() -> None:
             tools = await s.list_tools()
             print("tools:", ", ".join(t.name for t in tools.tools))
             res = await s.call_tool("local_status", {})
-            print(res.content[0].text)
+            status = res.content[0].text
+            print(status)
+            if res.is_error or any(problem in status for problem in
+                                   ("UNREACHABLE", "NOT LISTED", "NOT FOUND", "is format=json enabled")):
+                raise RuntimeError("Local service check failed")
             if "--ask" in sys.argv:
-                res = await s.call_tool("local_ask", {"prompt": "Reply with the single word: ready",
-                                                      "model_role": "fast", "max_tokens": 20})
-                print("local_ask ->", res.content[0].text)
+                for role in ("general", "fast"):
+                    res = await s.call_tool("local_ask", {"prompt": "Reply with the single word: ready",
+                                                         "model_role": role, "max_tokens": 512})
+                    answer = res.content[0].text
+                    print(f"local_ask ({role}) ->", answer)
+                    if res.is_error or "ready" not in answer.lower():
+                        raise RuntimeError(f"{role} generation failed")
 
 
 asyncio.run(main())

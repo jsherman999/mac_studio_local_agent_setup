@@ -1,30 +1,117 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "lmstudio": {
-      "name": "LM Studio (Mac Studio)",
+    "studio-nano": {
+      "name": "Mistral 5 Nano",
       "package": "@opencode/ai/providers/openai-compatible",
-      "settings": { "baseURL": "http://127.0.0.1:1234/v1" },
+      "settings": {
+        "baseURL": "http://127.0.0.1:18947/v1"
+      },
       "models": {
-        "qwen3.8-27b": { "name": "Qwen3.8 27B (local, vision)" },
-        "openai/gpt-oss-120b": { "name": "gpt-oss 120B (local)" }
+        "mistral-5-nano": {
+          "name": "Mistral 5 Nano",
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    },
+    "qwen4": {
+      "name": "Qwen4 35B A3B",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:18946/v1"
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B A3B",
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    },
+    "inkling": {
+      "name": "Inkling 2 Mini",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8766/v1"
+      },
+      "models": {
+        "inkling-2-mini-metal": {
+          "name": "Inkling 2 Mini",
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          }
+        }
       }
     }
   },
-  "model": "lmstudio/qwen3.8-27b",
-  "agents": { "title": { "model": "lmstudio/openai/gpt-oss-120b" } },
+  "model": "studio-nano/mistral-5-nano",
+  "agents": {
+    "title": {
+      "model": "qwen4/qwen4-35b-a3b"
+    }
+  },
   "update": "disable",
   "permissions": [
-    { "action": "*", "resource": "*", "effect": "allow" },
-    { "action": "shell", "resource": "git push *", "effect": "deny" },
-    { "action": "shell", "resource": "git remote *", "effect": "deny" },
-    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
-    { "action": "shell", "resource": "rm -rf /", "effect": "deny" },
-    { "action": "shell", "resource": "rm -rf / *", "effect": "deny" },
-    { "action": "shell", "resource": "rm -rf ~", "effect": "deny" },
-    { "action": "shell", "resource": "sudo *", "effect": "deny" },
-    { "action": "shell", "resource": "sh", "effect": "deny" },
-    { "action": "shell", "resource": "bash", "effect": "deny" },
-    { "action": "shell", "resource": "zsh", "effect": "deny" }
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git remote *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf /",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf / *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf ~",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sh",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "bash",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "zsh",
+      "effect": "deny"
+    }
   ]
 }

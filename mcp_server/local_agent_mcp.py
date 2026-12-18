@@ -13,7 +13,7 @@
 local-agent MCP server
 ======================
 
-Exposes the Mac Studio's local LLMs (served by LM Studio / mlx_lm / Ollama via an
+Exposes the Mac Studio's local LLMs (served by llama.cpp or another local server via an
 OpenAI-compatible endpoint) and a self-hosted SearXNG instance to a *driver*
 agent such as Claude Code. The driver decides when to delegate; these tools do
 the bulk work locally and return compact results, so the expensive model reads
@@ -95,15 +95,15 @@ def _expand_roots(raw: str) -> list[Path]:
 
 @dataclass(frozen=True)
 class Config:
-    llm_base_url: str = _env("LOCAL_LLM_BASE_URL", "http://127.0.0.1:1234/v1").rstrip("/")
+    llm_base_url: str = _env("LOCAL_LLM_BASE_URL", "http://127.0.0.1:18947/v1").rstrip("/")
     llm_api_key: str = _env("LOCAL_LLM_API_KEY", "local")
-    model_general: str = _env("LOCAL_MODEL_GENERAL", "openai/gpt-oss-120b")
-    model_coder: str = _env("LOCAL_MODEL_CODER", "qwen3.8-27b")
-    model_fast: str = _env("LOCAL_MODEL_FAST", "") or _env("LOCAL_MODEL_CODER", "qwen3.8-27b")
+    model_general: str = _env("LOCAL_MODEL_GENERAL", "mistral-5-nano")
+    model_coder: str = _env("LOCAL_MODEL_CODER", "mistral-5-nano")
+    model_fast: str = _env("LOCAL_MODEL_FAST", "inkling-2-mini-metal") or model_coder
     # Characters of input we are willing to send in one local call. ~4 chars/token.
     ctx_chars: int = int(_env("LOCAL_CTX_CHARS", "120000"))
     chunk_chars: int = int(_env("LOCAL_CHUNK_CHARS", "40000"))
-    concurrency: int = int(_env("LOCAL_CONCURRENCY", "2"))
+    concurrency: int = int(_env("LOCAL_CONCURRENCY", "1"))
     request_timeout: float = float(_env("LOCAL_REQUEST_TIMEOUT", "900"))
     max_output_tokens: int = int(_env("LOCAL_MAX_OUTPUT_TOKENS", "4096"))
     # "low" | "medium" | "high"; empty leaves the model's default. Reasoning tokens count against
@@ -113,18 +113,19 @@ class Config:
     # it can otherwise loop until max_tokens).
     reasoning_effort_coder: str = _env("LOCAL_REASONING_EFFORT_CODER", "")
     # Override for the fast model, e.g. low for a fast model that always thinks (Inkling 2 Mini).
-    reasoning_effort_fast: str = _env("LOCAL_REASONING_EFFORT_FAST", "")
+    reasoning_effort_fast: str = _env("LOCAL_REASONING_EFFORT_FAST",
+                                    "low" if model_fast == "inkling-2-mini-metal" else "")
     # Per-role servers (empty = LOCAL_LLM_BASE_URL), e.g. a fast model that only another
     # OpenAI-compatible server can load. Role settings are applied by model id: see _role_of.
     llm_base_url_coder: str = _env("LOCAL_LLM_BASE_URL_CODER", "").rstrip("/")
-    llm_base_url_fast: str = _env("LOCAL_LLM_BASE_URL_FAST", "").rstrip("/")
+    llm_base_url_fast: str = _env("LOCAL_LLM_BASE_URL_FAST",
+                                  "http://127.0.0.1:8766/v1" if model_fast == "inkling-2-mini-metal" else "").rstrip("/")
     # Role whose model does the bulk reading: local_summarize_files (unless the caller names a
     # role) and local_web_fetch with a question. "fast" suits a fast model that reads quickly.
     read_role: str = _env("LOCAL_READ_ROLE", "general") or "general"
-    # Extra max_tokens for calls to the coder/fast model, for models that always think (Qwen3.8
-    # still reasons briefly with reasoning_effort=none): their hidden reasoning counts against the small budgets of
-    # internal calls (research queries 150, eval 600, map 1200) and can starve the answer.
-    reasoning_reserve_coder: int = int(_env("LOCAL_REASONING_RESERVE_CODER", "0") or 0)
+    # Extra max_tokens for calls to the coder/fast model, to allow for hidden reasoning in
+    # internal calls (research queries 150, eval 600, map 1200).
+    reasoning_reserve_coder: int = int(_env("LOCAL_REASONING_RESERVE_CODER", "2048" if model_coder == "mistral-5-nano" else "0") or 0)
     searxng_url: str = _env("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
     allowed_roots: tuple[Path, ...] = tuple(
         _expand_roots(_env("LOCAL_AGENT_ALLOWED_ROOTS", "~/src:~/data:~/Documents"))
@@ -132,7 +133,7 @@ class Config:
     max_file_bytes: int = int(_env("LOCAL_AGENT_MAX_FILE_BYTES", str(20 * 1024 * 1024)))
     max_files: int = int(_env("LOCAL_AGENT_MAX_FILES", "500"))
     opencode_bin: str = _env("OPENCODE_BIN", "opencode")
-    opencode_model: str = _env("OPENCODE_MODEL", "lmstudio/qwen3.8-27b")
+    opencode_model: str = _env("OPENCODE_MODEL", "studio-nano/mistral-5-nano")
     # --standalone (OpenCode v2): a private server per task, so a timeout really stops the agent
     # instead of leaving the session running in the shared background service. Set it empty for
     # v1, which rejects the flag (its `run` already starts a private server).
@@ -275,8 +276,8 @@ async def chat(
                     fallback = True
                     break
                 raise LocalLLMError(
-                    f"Cannot reach local LLM server at {base_url}. Is LM Studio's server running? "
-                    f"(`lms server start`). Underlying error: {e}"
+                    f"Cannot reach local LLM server at {base_url}. Is the configured model service running? "
+                    f"Underlying error: {e}"
                 ) from e
             except httpx.TimeoutException as e:
                 raise LocalLLMError(

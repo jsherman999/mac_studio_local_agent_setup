@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Shared helpers for setup scripts.
 set -euo pipefail
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:/opt/homebrew/bin:$PATH"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONF_DIR="$HOME/.config/local-agent"
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -32,5 +33,5 @@ install_agent() {
   plutil -lint -s "$dest" || die "bad plist: $dest"
   [[ "${2:-}" == next-login ]] && return 0
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$dest" || warn "launchctl bootstrap $label failed"
+  launchctl bootstrap "gui/$(id -u)" "$dest" || die "launchctl bootstrap $label failed"
 }

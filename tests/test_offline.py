@@ -19,6 +19,10 @@ from pathlib import Path
 import httpx
 
 TMP = Path(tempfile.mkdtemp())
+# Exercise distinct-model overrides even though the Studio shares one model.
+os.environ["LOCAL_AGENT_ENV_FILE"] = str(TMP / "no-user-config")
+os.environ["LOCAL_MODEL_GENERAL"] = "test-general"
+os.environ["LOCAL_MODEL_CODER"] = "test-coder"
 os.environ["LOCAL_AGENT_ALLOWED_ROOTS"] = str(TMP)
 os.environ["LOCAL_AGENT_LEDGER"] = str(TMP / "usage.jsonl")
 os.environ["LOCAL_CTX_CHARS"] = "3000"      # force the map-reduce path

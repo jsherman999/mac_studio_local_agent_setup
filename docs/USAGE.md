@@ -12,19 +12,20 @@ Claude Code, from the command line, with OpenCode alone, and through the raw API
 - Remote Login (Apple's launchd-managed `sshd`) listens on port 22, if you turned it on in
   System Settings > General > Sharing.
 
-**After auto-login (LaunchAgents, your user)**
+**After login (LaunchAgents, your user)**
 
-Each agent runs a start script, retries until its service is up, and exits 0. `launchctl print`
-then shows the agent as "not running, last exit code = 0", which is expected; the service it
-started keeps running.
+The model servers stay under launchd supervision. The search launcher exits
+after Podman starts SearXNG. Its successful exit is expected.
 
 | Agent | Brings up | Listens on |
 |---|---|---|
-| `com.local-agent.lmstudio-server` | LM Studio API server, with **gpt-oss-120b** (63 GB, MXFP4 GGUF) and **Qwen3.8-27B** (16 GB, 4-bit MLX, reads images) pinned at 64k context | `127.0.0.1:1234`, localhost only |
+| `com.local-agent.mistral-5-nano` | Mistral 5 Nano, general, coding and vision | `127.0.0.1:18947` |
+| `com.nightelves.qwen4` | Qwen4 routing, review and fallback | `127.0.0.1:18946` |
+| `com.local-agent.inkling-server` | Inkling 2 Mini, fast requests and small edits | `127.0.0.1:8766` |
 | `com.local-agent.searxng` | Podman VM and the SearXNG container | `127.0.0.1:8888`, localhost only |
 | `com.local-agent.lock-at-login` | Locks the session 15 s after auto-login | — |
 
-With both models pinned, about half of RAM is still free. Logs are in
+Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
 `~/Library/Logs/local-agent-mcp/`.
 
 **On demand**
@@ -37,11 +38,11 @@ With both models pinned, about half of RAM is still free. Logs are in
 **Checking and restarting**
 
 ```bash
-~/.lmstudio/bin/lms ps                                   # loaded models, context, TTL
-curl -s localhost:1234/v1/models | jq -r '.data[].id'    # model ids the API serves
+curl -fsS localhost:18947/health                          # Nano health
+curl -s localhost:18947/v1/models | jq -r '.data[].id'    # model ids the API serves
 podman ps                                                # searxng container
 launchctl print gui/$(id -u)/com.local-agent.searxng | grep -E 'state|last exit'
-launchctl kickstart -k gui/$(id -u)/com.local-agent.lmstudio-server   # restart a service
+launchctl kickstart -k gui/$(id -u)/com.local-agent.mistral-5-nano   # restart a service
 make verify                                              # check every layer
 ```
 
@@ -60,7 +61,7 @@ make verify                                              # check every layer
 | `local_agent_task` | `task, repo_path, [use_worktree], [timeout_s], [model]` | Running OpenCode in a new git worktree and branch |
 | `local_usage_report` | `[days]` | Tokens processed locally, grouped by tool |
 
-- `model_role` is `general` (gpt-oss-120b, the default), `coder` (Qwen3.8-27B; it thinks briefly first and decodes at ~33 tok/s, so single calls take ~10–30 s), or `fast` (Inkling 2 Mini on the Metal engine since 28 November 2026; gpt-oss-120b if that server is not installed or is down). With `LOCAL_READ_ROLE=fast`, as on the Studio, `local_summarize_files` and `local_web_fetch` questions also go to the fast model unless `model_role` says otherwise.
+- `model_role` selects `general` or `coder` for Mistral 5 Nano and `fast` for Inkling 2 Mini. Bulk reading defaults to Nano. If the fast server is unreachable, the MCP server retries on Nano.
 - `time_range` is `day`, `week`, `month`, or `year`.
 - File tools only read under `LOCAL_AGENT_ALLOWED_ROOTS` (here `~/src:~/data:~/Documents:~/ccode`).
 
@@ -253,19 +254,17 @@ Notes:
 
 ## 3. With OpenCode alone
 
-OpenCode is configured in `~/.config/opencode/opencode.json`. It uses the LM Studio provider,
-defaults to `lmstudio/qwen3.8-27b`, and never sees Anthropic credentials.
+OpenCode defaults to `studio-nano/mistral-5-nano` in `~/.config/opencode/opencode.json`.
+Night Elves uses a separate file at `~/.night-elves/opencode.json`.
 
 ```bash
 cd ~/src/some-repo
 opencode                                     # TUI; /models switches model
 opencode run "explain the top-level modules"     # one-shot, then exits
-opencode run -m lmstudio/openai/gpt-oss-120b "review the error handling in server.py"
+opencode run -m qwen4/qwen4-35b-a3b "review the error handling in server.py"
 ```
 
-- **Which model:** **Qwen3.8-27B** (the default) for editing and agent work. Use
-  **gpt-oss-120b** for reasoning and review. In the POC, the smaller gpt-oss-20b stopped early
-  when used as an agent. The 120B has not been tested as an agent.
+- Use Nano for edits and Qwen4 for a quick review.
 - **Permissions** come from the ordered `permissions` list (native V2 format; the last matching
   rule wins, so the denies come after the broad allow). Edits and most shell commands are
   allowed. `git push`, `git remote`, `git reset --hard`, `sudo`, `rm -rf /`, and piping into a bare
@@ -280,16 +279,16 @@ opencode run -m lmstudio/openai/gpt-oss-120b "review the error handling in serve
 ## 4. The raw OpenAI-compatible API
 
 ```bash
-curl -s localhost:1234/v1/chat/completions -H 'Content-Type: application/json' -d '{
-  "model": "openai/gpt-oss-120b",
+curl -s localhost:18947/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "mistral-5-nano",
   "messages": [{"role": "user", "content": "hi"}]
 }' | jq -r '.choices[0].message.content'
 ```
 
-Any OpenAI-compatible client works with base URL `http://127.0.0.1:1234/v1` and any API key.
+Any OpenAI-compatible client works with base URL `http://127.0.0.1:18947/v1` and any API key.
 The server is bound to localhost on purpose. To use it from another machine, tunnel over SSH
-instead of turning on LAN serving in LM Studio:
+using the Nano port shown below.
 
 ```bash
-ssh -N -L 1234:127.0.0.1:1234 jay@<studio-ip>      # then use http://127.0.0.1:1234/v1 locally
+ssh -N -L 18947:127.0.0.1:18947 jay@<studio-ip>      # then use http://127.0.0.1:18947/v1 locally
 ```
