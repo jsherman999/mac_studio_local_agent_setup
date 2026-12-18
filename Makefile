@@ -1,6 +1,8 @@
 # Mac Studio local-agent setup. Run phases in order; each script is idempotent.
 # `make poc` runs the same phases with the 24 GB profile (smaller models, no login agents),
 # for trying the stack on a smaller Mac first. Skips `prep` (sudo, wired limit, pmset).
+# make prep can install Homebrew before the calling shell has loaded .zprofile.
+export PATH := $(HOME)/.local/bin:/opt/homebrew/bin:$(PATH)
 .NOTPARALLEL:
 .PHONY: all prep models search opencode claude verify verify-local test poc inkling
 all: prep models search opencode claude verify
