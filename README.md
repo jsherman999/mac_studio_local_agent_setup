@@ -119,6 +119,22 @@ task. It sets up the dashboard and scheduled jobs when given `--launchd`.
 The local queue works without hosted credentials. Configure independent Codex
 review, Claude escalation and LAN access separately on that machine.
 
+### Public research in Night Elves
+
+The setup, login and verification scripts check the loopback SearXNG JSON
+response. Run `./scripts/check-search.sh http://127.0.0.1:8888` to repeat
+that check without restarting Podman. A valid empty list means the service
+is ready but the search engines returned no hits.
+
+Night Elves provides local OpenCode agents with a temporary search and
+public page reader during coding attempts. New installs enable it. For an
+existing installation, run `./scripts/setup-studio.sh --agent-web` from
+the **night-elves** checkout. This checks search from inside the sandbox
+and verifies that the reader refuses private destinations. Both installations
+should use the same SearXNG port. The helper closes before verification and
+keeps the sandbox's direct domain list intact. It supplies links and text or
+media metadata. Applications need their own permitted sources for playback.
+
 ### Optional Claude Code integration
 
 Run `make claude verify` from this repository for the MCP integration. It installs

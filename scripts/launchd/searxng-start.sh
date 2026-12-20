@@ -17,7 +17,7 @@ done
 podman start searxng || exit 1
 
 for _ in $(seq 1 30); do
-  curl -sf "$URL/search?q=test&format=json" >/dev/null && { echo "SearXNG OK"; exit 0; }
+  "$REPO/scripts/check-search.sh" "$URL" && { echo "SearXNG OK"; exit 0; }
   sleep 2
 done
 echo "SearXNG did not answer JSON; see: podman logs searxng"

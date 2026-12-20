@@ -21,7 +21,11 @@ if [[ "$(env_get LOCAL_LLM_ENGINE)" == llama.cpp ]]; then
 else
   check_model "$(env_get LOCAL_LLM_BASE_URL)" "$(env_get LOCAL_MODEL_CODER)"
 fi
-chk "SearXNG JSON search"         "curl -sf 'localhost:${SEARXNG_PORT}/search?q=test&format=json'"
+if "$REPO_ROOT/scripts/check-search.sh" "http://127.0.0.1:${SEARXNG_PORT}"; then
+  echo "  [ok]  SearXNG JSON search"; ok=$((ok+1))
+else
+  echo "  [!!]  SearXNG JSON search failed. Check make search and search.formats."; bad=$((bad+1))
+fi
 chk "opencode on PATH"            "command -v opencode"
 if [[ "$*" != "--local" ]]; then
   chk "claude on PATH"              "command -v claude || test -x $HOME/.local/bin/claude"

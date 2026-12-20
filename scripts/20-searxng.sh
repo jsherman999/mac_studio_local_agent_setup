@@ -30,7 +30,7 @@ fi
 
 log "Waiting for SearXNG"
 for _ in $(seq 1 30); do
-  curl -sf "http://127.0.0.1:${SEARXNG_PORT}/search?q=test&format=json" >/dev/null && { log "SearXNG OK"; exit 0; }
+  "$REPO_ROOT/scripts/check-search.sh" "http://127.0.0.1:${SEARXNG_PORT}" && { log "SearXNG OK"; exit 0; }
   sleep 2
 done
 die "SearXNG did not answer JSON. Check: podman logs searxng"

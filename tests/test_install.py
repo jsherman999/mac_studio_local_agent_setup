@@ -32,6 +32,20 @@ class Install(unittest.TestCase):
                        stdout=subprocess.PIPE)
         return json.loads(dest.read_text())
 
+    def test_search_probe_validates_results_and_stays_local(self):
+        curl = self.home / ".local/bin/curl"
+        curl.write_text('#!/bin/sh\necho "$BODY"\n')
+        curl.chmod(0o700)
+        def probe(body, url="http://127.0.0.1:8888"):
+            env = dict(os.environ, PATH=f"{curl.parent}:{os.environ['PATH']}", BODY=body)
+            return subprocess.run(["bash", "scripts/check-search.sh", url], cwd=ROOT, env=env,
+                                  capture_output=True).returncode
+        self.assertEqual(probe('{"results":[{"url":"https://example.org/"}]}'), 0)
+        self.assertEqual(probe('{"results":[]}'), 0)
+        for invalid in ["<html>offline</html>", "{}", '{"results":[{}]}']:
+            self.assertNotEqual(probe(invalid), 0)
+        self.assertNotEqual(probe('{"results":[]}', "http://example.org:8888"), 0)
+
     def test_studio(self):
         d = self.render("local-agent.env.example")
         self.assertEqual(d["model"], "studio-nano/mistral-5-nano")
