@@ -728,11 +728,12 @@ async def _pandas_loop(df, prof: str, question: str, model: str, max_steps: int 
 # ---- web ------------------------------------------------------------------ #
 
 
-async def _searx(query: str, max_results: int, categories: str, time_range: str) -> list[dict[str, str]]:
+async def _searx(query: str, max_results: int, categories: str, time_range: str,
+                 *, client: httpx.AsyncClient | None = None) -> list[dict[str, str]]:
     params = {"q": query, "format": "json", "categories": categories}
     if time_range:
         params["time_range"] = time_range
-    r = await _client().get(f"{CFG.searxng_url}/search", params=params, timeout=30)
+    r = await (client or _client()).get(f"{CFG.searxng_url}/search", params=params, timeout=30)
     if r.status_code == 403:
         raise RuntimeError("SearXNG returned 403: enable 'json' under search.formats in settings.yml")
     r.raise_for_status()
@@ -966,12 +967,14 @@ async def _run(cmd: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
                                                 env={**os.environ, "PWD": str(cwd)}, start_new_session=True)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         try:
             os.killpg(proc.pid, signal.SIGKILL)  # the whole group, so agent tool subprocesses die too
         except ProcessLookupError:
             pass
         await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return 124, f"timed out after {timeout}s"
     return proc.returncode or 0, out.decode(errors="replace")
 

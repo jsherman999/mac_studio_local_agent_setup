@@ -4,7 +4,7 @@
 # make prep can install Homebrew before the calling shell has loaded .zprofile.
 export PATH := $(HOME)/.local/bin:/opt/homebrew/bin:$(PATH)
 .NOTPARALLEL:
-.PHONY: all prep models search opencode claude verify verify-local test poc inkling
+.PHONY: all prep models search opencode claude verify verify-local test poc inkling web web-lan web-install web-key
 all: prep models search opencode claude verify
 prep:     ; ./scripts/00-macos-prep.sh
 models:   ; ./scripts/10-models.sh
@@ -14,7 +14,17 @@ claude:   ; ./scripts/40-claude-code.sh
 verify:   ; ./scripts/50-verify.sh
 verify-local: ; ./scripts/50-verify.sh --local
 inkling:  ; ./scripts/15-inkling.sh
-test:     ; uv run --no-project --python 3.12 tests/test_install.py && uv run --script tests/test_offline.py && python3 tests/test_inkling_server.py
+web:      ; uv run --script studio/server.py
+web-lan:  ; uv run --script studio/server.py --lan
+web-key:  ; @uv run --quiet --script studio/server.py --key
+web-install:
+	uv run --quiet --script studio/server.py --help >/dev/null
+	bash -c 'source scripts/lib.sh && need_macos && install_agent com.local-agent.studio'
+test:
+	uv run --no-project --python 3.12 tests/test_install.py
+	uv run --script tests/test_offline.py
+	python3 tests/test_inkling_server.py
+	uv run --script tests/test_studio.py
 poc:
 	ENV_TEMPLATE=config/local-agent.mini-24gb.env.example INSTALL_LAUNCH_AGENTS=$${INSTALL_LAUNCH_AGENTS:-0} \
 	  $(MAKE) models search opencode claude verify

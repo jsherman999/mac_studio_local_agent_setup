@@ -1,7 +1,19 @@
 # Using the Mac Studio local-agent stack
 
-What runs on the Studio after `make all`, and four ways to use the local models: through
-Claude Code, from the command line, with OpenCode alone, and through the raw API.
+What runs on the Studio after `make all` and how to use the local models through the
+[optional browser app](STUDIO.md), Claude Code, the command line, OpenCode and the raw API.
+
+## From a phone or browser
+
+Run `make web-key` in the checkout, then `make web-lan`. Open the printed LAN
+address, enter your key, and choose the model under the prompt. **Web** searches
+with SearXNG for one turn. **Use Jev** opens a form for a separate browser job.
+Review the disclosure before running it. Chat alone uses local inference.
+
+For a login service use `make web-install` instead of the foreground command.
+For loopback only use `make web`. See [Studio](STUDIO.md) for session management,
+privacy, embedded pages and opt-in coding agents. The service is separate from
+`make all` and the Night Elves dashboard.
 
 ## What is running
 
@@ -23,6 +35,7 @@ after Podman starts SearXNG. Its successful exit is expected.
 | `com.nightelves.qwen4` | Qwen4 routing, review and fallback | `127.0.0.1:18946` |
 | `com.local-agent.inkling-server` | Inkling 2 Mini, fast requests and small edits | `127.0.0.1:8766` |
 | `com.local-agent.searxng` | Podman VM and the SearXNG container | `127.0.0.1:8888`, localhost only |
+| `com.local-agent.studio` (only with `make web-install`) | Studio browser app | Loopback and one private LAN address on port 8780 |
 | `com.local-agent.lock-at-login` | Locks the session 15 s after auto-login | — |
 
 Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
@@ -33,7 +46,7 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
 - The **`local-agent` MCP server** (`mcp_server/local_agent_mcp.py`). Claude Code, or
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
-- **OpenCode** runs only when `local_agent_task` calls it or when you run it yourself.
+- **OpenCode** runs when `local_agent_task` calls it (including an enabled Studio task) or when you run it yourself.
 
 **Checking and restarting**
 

@@ -9,6 +9,11 @@ remains available.
 Claude Code can also delegate work through an MCP server. Local tools read files,
 analyze data and prepare compact results for the driver to check.
 
+Use [Studio in a browser](#chat-from-a-browser) for local chat, web search,
+Jev tasks and optional OpenCode worktrees from a laptop or phone on your LAN.
+
+![Studio opening screen with session history and local model picker](docs/studio.png)
+
 ```mermaid
 flowchart LR
   subgraph Cloud
@@ -21,6 +26,8 @@ flowchart LR
     LMS[llama.cpp Nano :18947<br/>Qwen4 :18946 and Inkling :8766]
     SX[SearXNG :8888<br/>Podman]
     OC[OpenCode<br/>local-only worker]
+    UI[Studio web app<br/>optional LAN :8780]
+    JEV[Jev browser service<br/>optional :8776]
     WT[(git worktrees)]
   end
   OPUS <--> CC
@@ -29,6 +36,10 @@ flowchart LR
   MCP --> LMS
   MCP --> SX
   MCP -- local_agent_task --> OC
+  UI --> LMS
+  UI --> SX
+  UI --> JEV
+  UI -. explicit repository list .-> OC
   OC --> LMS
   OC --> WT
 ```
@@ -53,6 +64,7 @@ flowchart LR
 | Qwen4 35B A3B | Night Elves routing, local review, research checks and vision or prose fallback, OpenCode titles | llama.cpp b13407, `127.0.0.1:18946` |
 | Inkling 2 Mini | Fast MCP requests and a limited trial for small edits with tests | erisinky Metal, `127.0.0.1:8766` |
 | SearXNG | Private metasearch with a JSON API | Podman, `127.0.0.1:8888` |
+| Studio web app | Saved sessions, streaming chat, browser, sources and code | Optional `make web` or `make web-lan`, port 8780 |
 | `local-agent` MCP server | 10 tools that wrap all of the above | `mcp_server/local_agent_mcp.py` |
 | OpenCode | Full local coding agent for `local_agent_task` | `~/.config/opencode/opencode.json` |
 | Delegation policy | Tells Opus when to delegate and how to verify | `~/.claude/CLAUDE.md` (managed block) |
@@ -104,7 +116,30 @@ make test verify-local
   Review custom permissions on upgrades. `make test` uses isolated homes and mock services.
   `make verify-local` checks the live endpoints and sends short requests through MCP.
 
-### Connect Night Elves
+## Chat from a browser
+
+After installing the model services, run these commands in the checkout.
+
+```bash
+make web-key    # print the private access key on the Mac
+make web-lan    # foreground, loopback and the first private LAN interface
+```
+
+Open the printed LAN URL on a device on the same subnet, or
+[localhost:8780](http://127.0.0.1:8780) on the Mac. Enter the key, choose a
+local model and send a prompt. The sidebar keeps sessions across devices.
+Open **Browser**, **Sources** or **Code** for a side view.
+
+Use `make web` for loopback only. For LAN access at login, stop the foreground
+server and run `make web-install`. These targets are optional. See the
+[Studio guide](docs/STUDIO.md) for setup, Jev, search, OpenCode and access controls.
+
+Use a trusted private network. HTTP traffic is unencrypted. The shared key
+grants access to all chats and enabled tools. **Web** sends the prompt to search
+engines through SearXNG. **Run Jev** may incur hosted charges. OpenCode command
+execution requires a separate list of approved repositories.
+
+## Connect Night Elves
 
 ```bash
 cd ~/src
@@ -135,7 +170,7 @@ should use the same SearXNG port. The helper closes before verification and
 keeps the sandbox's direct domain list intact. It supplies links and text or
 media metadata. Applications need their own permitted sources for playback.
 
-### Optional Claude Code integration
+## Optional Claude Code integration
 
 Run `make claude verify` from this repository for the MCP integration. It installs
 Claude Code, registers the local tools and configures the delegation policy and Read hook.
@@ -149,13 +184,14 @@ tools/local-tool local_ask model_role=coder prompt="What is 3 squared plus 4 squ
 uv run --script tests/smoke_stdio.py --ask
 ```
 
-### What runs at login
+## What runs at login
 
 | LaunchAgent | Files and logs |
 |---|---|
 | `com.local-agent.mistral-5-nano` | `~/.local/share/local-agent/mistral-5-nano/start.sh` and `~/Library/Logs/local-agent-mcp/mistral-5-nano.log` |
 | `com.nightelves.qwen4` | `~/.night-elves/qwen4/run-qwen4.sh` and `~/.night-elves/qwen4/service.log` |
 | `com.local-agent.inkling-server` | `scripts/launchd/inkling-start.sh` and `~/Library/Logs/local-agent-mcp/inkling-server.log` |
+| `com.local-agent.studio` (optional) | `scripts/launchd/studio-start.sh` and `~/Library/Logs/local-agent-mcp/studio.log` |
 
 Keep the checkout in place for the Inkling and search launchers. The default Nano
 server runs one 65,536-token slot at low reasoning effort with the BF16 vision
@@ -287,7 +323,8 @@ These four controls set the policy, from soft to hard:
 
 - **File access is allow-listed** (`LOCAL_AGENT_ALLOWED_ROOTS`). Paths outside it are refused
   with a clear error, and binary files are skipped.
-- **The model services bind to localhost.** Use SSH forwarding for remote access.
+- **The model services bind to localhost.** Use SSH forwarding for remote API access.
+  The optional web app has its own authenticated LAN listener. Never forward it to the public internet.
 - **`local_agent_task` runs a real agent that can execute commands.** It always works in a new
   worktree and branch, OpenCode's permission config denies pushes and sudo, and you review the
   diff before merging. For untrusted repos, run it inside a container or VM instead.
@@ -336,6 +373,7 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 
 ```
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
+studio/                         local web app, agent integrations and browser assets
 inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists
 claude/                         CLAUDE.md policy, subagent, Read hook + settings snippet
@@ -346,6 +384,8 @@ tools/local-tool                call any MCP tool from the shell (no Claude need
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
 tools/model-trials/             speed, quality and multi-step agent benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
+docs/STUDIO.md                  LAN setup, tools, access key and session storage
+tests/test_studio.py            isolated web app tests with mocked services
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)
 tests/test_inkling_server.py    inkling_server against a fake engine (no models needed)

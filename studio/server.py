@@ -1,0 +1,306 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["aiohttp>=3.11,<4", "httpx>=0.27", "mcp>=2.3,<3", "markdown-it-py>=3,<5"]
+# ///
+"""Single-user LAN chat server. Sessions outlive browser tabs."""
+import argparse
+import asyncio
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+from aiohttp import web
+from markdown_it import MarkdownIt
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from studio import agents
+
+STATIC = Path(__file__).parent / "static"
+STATE = Path.home() / ".local/share/local-agent/studio"
+MD = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
+MD.validateLink = agents.web_url
+
+
+def access_key(directory):
+    path = directory / "access-key"
+    if not path.exists():
+        with path.open("x") as f:
+            f.write(secrets.token_urlsafe(18) + "\n")
+    key = path.read_text().strip()
+    if len(key) < 20 or not key.isascii():
+        raise ValueError(f"Invalid Studio access key at {path}.")
+    return key
+
+
+def network():
+    """Bind to one private Ethernet/Wi-Fi address, never a wildcard or tunnel."""
+    output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
+    private = [ipaddress.ip_network(n) for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12")]
+    for block in re.split(r"(?m)^(?=\w+: flags=)", output):
+        if re.match(r"en\d+: flags=", block):
+            for addr, mask in re.findall(r"inet ([0-9.]+) netmask (0x[0-9a-f]+)", block):
+                subnet = ipaddress.ip_interface(f"{addr}/{ipaddress.ip_address(int(mask, 16))}").network
+                if any(subnet.subnet_of(n) for n in private):
+                    return addr, subnet
+    raise SystemExit("No private LAN address on an en interface. Try make web.")
+
+
+def guard(key, subnet):
+    @web.middleware
+    async def check(request, handler):
+        addr, port = request.transport.get_extra_info("sockname")[:2]
+        peer = ipaddress.ip_address(request.remote)
+        valid_peer = peer.is_loopback if addr == "127.0.0.1" else subnet and peer in subnet
+        host = request.headers.get("Host", "").lower()
+        hosts = {f"{addr}:{port}"}
+        if addr == "127.0.0.1":
+            hosts.add(f"localhost:{port}")
+        if not valid_peer or host not in hosts or request.headers.get("Origin", "http://" + host) != "http://" + host:
+            raise web.HTTPForbidden()
+        if request.path.startswith("/api/"):
+            auth = request.headers.get("Authorization", "").encode()
+            if not secrets.compare_digest(auth, f"Bearer {key}".encode()):
+                raise web.HTTPUnauthorized(text="Enter the Studio access key.")
+        return await handler(request)
+    return check
+
+
+async def headers(request, response):
+    response.headers.update({
+        "Content-Security-Policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                                   "object-src 'none'; form-action 'self'; frame-src https: http:",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    })
+
+
+async def body(request):
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType()
+    try:
+        data = await request.json()
+        if isinstance(data, dict) and all(isinstance(v, str) for v in data.values()):
+            for value in data.values():
+                value.encode("utf-8")  # Reject unpaired JSON surrogates before SQLite or HTTP.
+            return data
+    except (ValueError, RecursionError):
+        pass
+    raise web.HTTPBadRequest(text="Expected JSON with text fields.")
+
+
+class Studio:
+    def __init__(self, directory):
+        self.db = sqlite3.connect(directory / "sessions.sqlite3")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT, updated REAL);
+            CREATE TABLE IF NOT EXISTS turns(
+                id INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id) ON DELETE CASCADE, data TEXT);
+            CREATE INDEX IF NOT EXISTS by_session ON turns(session);
+        """)
+        self.active = {}
+        self.queue = asyncio.Lock()
+        self.repos = agents.repositories()
+        agents.local(agents.CFG.searxng_url)
+        if agents.JEV:
+            agents.local(agents.JEV)
+
+    async def start(self, app):
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(agents.CFG.request_timeout, connect=5),
+                                        trust_env=False)
+        self.models = await agents.discover(self.client)
+
+    async def close(self, app):
+        tasks = [task for task, _ in self.active.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self.client.aclose()
+        self.db.close()
+
+    async def config(self, request):
+        return web.json_response({
+            "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
+                       for key, m in self.models.items()],
+            "repos": list(self.repos), "jev": bool(agents.JEV),
+        })
+
+    async def sessions(self, request):
+        rows = self.db.execute("SELECT * FROM sessions ORDER BY updated DESC")
+        return web.json_response([dict(row, running=row["id"] in self.active) for row in rows])
+
+    def session(self, sid):
+        row = self.db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+        if not row:
+            raise web.HTTPNotFound(text="Session no longer exists.")
+        return dict(row)
+
+    def history(self, sid):
+        return [json.loads(row[0]) for row in self.db.execute(
+            "SELECT data FROM turns WHERE session=? ORDER BY id", (sid,))]
+
+    async def detail(self, request):
+        sid = request.match_info["sid"]
+        info = self.session(sid)
+        turns = self.history(sid)
+        for turn in turns:
+            if turn["mode"] != "agent":
+                turn["html"] = MD.render(turn["answer"])
+        if sid in self.active:
+            turns[-1] = self.active[sid][1]
+        return web.json_response(dict(info, turns=turns, running=sid in self.active))
+
+    async def change(self, request):
+        sid = request.match_info["sid"]
+        if request.method == "DELETE":
+            self.session(sid)
+            if sid in self.active:
+                raise web.HTTPConflict(text="Stop the running turn first.")
+            self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        else:
+            title = (await body(request)).get("title", "").strip()
+            if not title:
+                raise web.HTTPBadRequest(text="Enter a session name.")
+            self.session(sid)
+            self.db.execute("UPDATE sessions SET title=? WHERE id=?", (title[:100], sid))
+        self.db.commit()
+        return web.json_response({})
+
+    async def submit(self, request):
+        data = await body(request)
+        prompt = data.get("prompt", "").strip()
+        sid = data.get("id", "")
+        model = self.models.get(data.get("model"))
+        mode = data.get("mode", "chat")
+        if not prompt or len(prompt) > 60000 or not model or mode not in ("chat", "search", "jev", "agent"):
+            raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
+        turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
+                    started=time.time(), answer="", status="Queued")
+        if mode == "search" and len(prompt) > 1000:
+            raise web.HTTPBadRequest(text="Keep the search query under 1,000 characters.")
+        if mode == "jev":
+            url = data.get("url", "").strip()
+            if not agents.JEV or not agents.jev_url(url) or len(prompt) > 8000:
+                raise web.HTTPBadRequest(text="Jev needs a public web URL and a goal up to 8,000 characters.")
+            turn["url"] = url
+        if mode == "agent":
+            if data.get("repo") not in self.repos or not model.get("worker"):
+                raise web.HTTPForbidden(text="Choose a configured repository and OpenCode model.")
+            turn["repo"] = data["repo"]
+        if sid in self.active or len(self.active) >= 6:
+            raise web.HTTPConflict(text="Session or Studio busy. Please wait for a turn to finish.")
+        if sid:
+            self.session(sid)
+        else:
+            sid = secrets.token_hex(16)
+            self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (sid, " ".join(prompt.split())[:64], time.time()))
+        history = self.history(sid)
+        # Persist the prompt before starting work. Never replay a tool on restart.
+        saved = dict(turn, error="Interrupted by a server restart. Check any tool job before retrying.")
+        saved.pop("status")
+        row = self.db.execute("INSERT INTO turns(session,data) VALUES(?,?)", (sid, json.dumps(saved))).lastrowid
+        self.db.execute("UPDATE sessions SET updated=? WHERE id=?", (time.time(), sid))
+        self.db.commit()
+        task = asyncio.create_task(self.execute(model, history, turn))
+        self.active[sid] = (task, turn)
+        task.add_done_callback(lambda done: self.finish(sid, row, turn, done))
+        return web.json_response({"id": sid}, status=202)
+
+    async def execute(self, model, history, turn):
+        async with self.queue:
+            await agents.run(self.client, model, history, turn, self.repos)
+
+    def finish(self, sid, row, turn, task):
+        if task.cancelled():
+            turn["error"] = "Stopped"
+        elif error := task.exception():
+            if isinstance(error, agents.Failure):
+                turn["error"] = str(error)
+            else:
+                code = f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+                turn["error"] = f"{turn['status']} failed ({code}). Check the service on the Studio."
+                if turn["mode"] == "jev":
+                    turn["error"] += " Check Jev before resubmitting."
+        turn["seconds"] = round(time.time() - turn["started"], 1)
+        turn.pop("status", None)
+        del self.active[sid]
+        with self.db:
+            self.db.execute("UPDATE turns SET data=? WHERE id=?", (json.dumps(turn), row))
+            self.db.execute("UPDATE sessions SET updated=? WHERE id=?", (time.time(), sid))
+
+    async def stream(self, request):
+        sid = request.match_info["sid"]
+        self.session(sid)
+        response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+        await response.prepare(request)
+        last = ""
+        while sid in self.active:
+            turn = self.active[sid][1]
+            line = json.dumps({"answer": turn["answer"], "status": turn["status"]})
+            if line != last:
+                await response.write((line + "\n").encode())
+                last = line
+            await asyncio.sleep(0.12)
+        await response.write(b'{"done":true}\n')
+        return response
+
+    async def stop(self, request):
+        sid = request.match_info["sid"]
+        if sid in self.active:
+            self.active[sid][0].cancel()
+        return web.json_response({})
+
+
+def application(directory, subnet=None):
+    studio = Studio(directory)
+    app = web.Application(middlewares=[guard(access_key(directory), subnet)], client_max_size=384 * 1024)
+    app.on_response_prepare.append(headers)
+    app.on_startup.append(studio.start)
+    app.on_cleanup.append(studio.close)
+
+    async def static(request):
+        return web.FileResponse(STATIC / (request.path[1:] or "index.html"))
+
+    for path in ("/", "/app.js", "/style.css", "/studio.svg", "/mark.svg"):
+        app.router.add_get(path, static)
+    app.add_routes([
+        web.get("/api/config", studio.config),
+        web.get("/api/sessions", studio.sessions),
+        web.get("/api/sessions/{sid}", studio.detail),
+        web.patch("/api/sessions/{sid}", studio.change),
+        web.delete("/api/sessions/{sid}", studio.change),
+        web.post("/api/turn", studio.submit),
+        web.get("/api/sessions/{sid}/stream", studio.stream),
+        web.post("/api/sessions/{sid}/stop", studio.stop),
+    ])
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lan", action="store_true", help="Also serve the first private en subnet")
+    parser.add_argument("--port", type=int, default=8780)
+    parser.add_argument("--key", action="store_true", help="Print the private access key and exit")
+    args = parser.parse_args()
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.key:
+        print(access_key(STATE))
+        sys.exit()
+    lan, subnet = network() if args.lan else (None, None)
+    hosts = ["127.0.0.1"] + ([lan] if lan else [])
+    print("Run make web-key on the Studio for the access key.", flush=True)
+    web.run_app(application(STATE, subnet), host=hosts, port=args.port, access_log=None,
+                handler_cancellation=True, shutdown_timeout=3)

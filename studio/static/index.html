@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Studio · Local agents</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main id="login">
+    <form id="connect">
+      <img class="illustration" src="/studio.svg" alt="">
+      <h1>Connect to Studio</h1>
+      <p>Run <code>make web-key</code> in the setup repo on your Mac Studio, then paste the access key here.</p>
+      <input type="password" id="key" aria-label="Access key" placeholder="Studio access key" autocomplete="current-password" required>
+      <label id="rememberLabel"><input type="checkbox" id="remember"> Remember this device</label>
+      <button class="primary">Connect <i data-icon="right"></i></button>
+      <small role="alert" id="loginError"></small>
+    </form>
+  </main>
+  <div id="app" hidden>
+    <button id="shade" aria-label="Dismiss sidebar"></button>
+    <aside id="sidebar">
+      <div class="brand"><img src="/mark.svg" alt="">Studio<button class="icon" id="collapse" title="Hide sessions" data-icon="sidebar"></button></div>
+      <button id="new" class="primary"><i data-icon="plus"></i>New session<kbd>⌘ ⇧ O</kbd></button>
+      <label id="filter"><i data-icon="search"></i><input type="search" id="query" placeholder="Find a session" aria-label="Find a session"></label>
+      <nav id="sessions" aria-label="Sessions"></nav>
+      <footer><i data-icon="server"></i><div>Mac Studio<small><b class="dot"></b>Connected</small></div>
+        <button class="icon" title="Settings" id="settings" data-icon="settings"></button>
+      </footer>
+    </aside>
+    <main id="work">
+      <header>
+        <button class="icon" id="expand" title="Show sessions" data-icon="sidebar"></button>
+        <span id="title">New session</span>
+        <button class="icon" id="edit" title="Session options" data-icon="more" hidden></button>
+        <div id="views">
+          <button data-view="browser" title="Browser"><i data-icon="globe"></i><span>Browser</span></button>
+          <button data-view="sources" title="Sources"><i data-icon="layers"></i><span>Sources</span></button>
+          <button data-view="code" title="Code"><i data-icon="code"></i><span>Code</span></button>
+        </div>
+      </header>
+      <div id="panes">
+        <section id="chat" class="empty">
+          <div id="scroll"><div id="messages"></div></div>
+          <div id="welcome">
+            <img class="illustration" src="/studio.svg" alt="">
+            <h1>What are we working on?</h1>
+          </div>
+          <div id="entry">
+            <form id="composer">
+              <div id="modeBar" hidden>
+                <div class="row"><strong id="modeTitle"></strong><button id="run" type="submit" class="primary" hidden></button><button class="icon" id="reset" title="Return to chat" type="button" data-icon="x"></button></div>
+                <input id="jobUrl" type="url" placeholder="https://example.com" aria-label="Jev starting URL" hidden>
+                <select id="repo" aria-label="Repository" hidden></select>
+                <small id="hint"></small>
+              </div>
+              <textarea id="prompt" rows="2" maxlength="60000" placeholder="Ask anything, or describe a task…" aria-label="Prompt" required></textarea>
+              <div class="bar">
+                <input type="file" id="file" hidden>
+                <button class="icon" id="attach" type="button" title="Insert a text file" data-icon="plus"></button>
+                <label id="modelPicker">
+                  <i data-icon="cpu"></i><span id="modelName"></span><i data-icon="down"></i>
+                  <select id="model" aria-label="Local model"></select>
+                </label>
+                <button id="web" type="button" title="Search the web"><i data-icon="globe"></i><span>Web</span></button>
+                <button id="tools" type="button" title="More tools" class="icon" data-icon="tools"></button>
+                <button id="send" class="icon" title="Send prompt" data-icon="up"></button>
+                <button id="stop" type="button" class="icon" title="Stop" data-icon="stop" hidden></button>
+              </div>
+            </form>
+            <div id="quick">
+              <button id="write"><i data-icon="code"></i>Write code</button>
+              <button id="search"><i data-icon="search"></i>Search the web</button>
+              <button id="jev"><i data-icon="pointer"></i>Use Jev</button>
+              <button id="agent"><i data-icon="terminal"></i>OpenCode</button>
+            </div>
+          </div>
+        </section>
+        <aside id="panel" hidden>
+          <div class="row"><strong id="panelTitle"></strong><button id="close" class="icon" title="Close panel" data-icon="x"></button></div>
+          <section id="browser" hidden>
+            <form id="navigate">
+              <button type="button" class="icon" title="Back" id="back" data-icon="left"></button>
+              <button type="button" class="icon" title="Reload" id="reload" data-icon="reload"></button>
+              <input id="address" aria-label="Web address" placeholder="Enter a URL" required>
+              <button class="icon" title="Go" data-icon="right"></button>
+              <a id="external" class="icon" title="Open in new tab" target="_blank" rel="noopener noreferrer" data-icon="external" hidden></a>
+            </form>
+            <div id="browserBlank" class="blank"><i data-icon="globe"></i><strong>Browse alongside chat</strong>Enter a web address or open a source.</div>
+            <iframe title="Website preview" id="frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe>
+            <div id="frameHelp" hidden><small>Blocked preview? Open the site in a new tab.</small><button id="browseJev">Use Jev</button></div>
+          </section>
+          <section id="sources" hidden></section>
+          <section id="code" hidden></section>
+        </aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog"><div class="row"><strong id="dialogTitle"></strong><button class="icon" data-icon="x" id="dismiss" title="Close"></button></div><div id="options"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
