@@ -63,7 +63,7 @@ flowchart LR
 |---|---|---|
 | Mistral 5 Nano Preview | General and coding MCP roles, bulk reading, OpenCode, images, PDF extraction and strict JSON | llama.cpp b13467, `127.0.0.1:18947` |
 | Qwen4 35B A3B | Night Elves routing, local review, research checks and vision or prose fallback, OpenCode titles | llama.cpp b13407, `127.0.0.1:18946` |
-| Inkling 2 Mini | Fast MCP requests and a limited trial for small edits with tests | erisinky Metal, `127.0.0.1:8766` |
+| Inkling 2 Mini | Fast MCP requests and small edits with tests | erisinky Metal, `127.0.0.1:8766` |
 | SearXNG | Private metasearch with a JSON API | Podman, `127.0.0.1:8888` |
 | LocalCode web app | Chat, browser, coding, GitHub and Mac shell | Port 8780, `make web-lan` or `make web-boot` |
 | `local-agent` MCP server | 10 tools for local inference, search, files and coding | `mcp_server/local_agent_mcp.py` |
@@ -216,6 +216,11 @@ creates its sandbox configuration, checks each model ID and runs an isolated cod
 task. It sets up the dashboard and scheduled jobs when given `--launchd`.
 The local queue works without hosted credentials. Configure independent Codex
 review, Claude escalation and LAN access separately on that machine.
+
+The Night Elves Studio profile allows unlimited runs on Nano, Inkling and
+Qwen4. Individual tasks still have retry and time limits. For an existing
+installation, follow the [local quota upgrade instructions](https://github.com/jsherman999/night-elves#local-agent-time-limits-and-trials)
+in Night Elves. Its installer preserves your existing settings.
 
 ### Public research in Night Elves
 
