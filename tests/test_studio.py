@@ -20,14 +20,14 @@ from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0",
+os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0", STUDIO_BREW="0",
                   LOCAL_MODEL_GENERAL="mistral-5-nano", LOCAL_LLM_ENGINE="llama.cpp",
                   STUDIO_JEV_URL="http://127.0.0.1:8776", JEV_API_TOKEN="fake-jev-key",
                   LOCAL_LLM_BASE_URL="http://127.0.0.1:18947/v1", LOCAL_LLM_API_KEY="fake-key",
                   LOCAL_MODEL_CODER="mistral-5-nano", LOCAL_LLM_BASE_URL_CODER="",
                   LOCAL_MODEL_FAST="inkling-2-mini-metal", LOCAL_LLM_BASE_URL_FAST="http://127.0.0.1:8766/v1",
                   SEARXNG_URL="http://127.0.0.1:8888")
-from studio import server
+from studio import homebrew, server
 from studio.server import agents
 from studio.github import GitHub, GitError, origin_name
 from studio.workspace import Workspace, WorkerError, capture, event
@@ -35,7 +35,7 @@ from studio.workspace import Workspace, WorkerError, capture, event
 logging.disable(logging.INFO)
 
 
-class TestStudio(unittest.IsolatedAsyncioTestCase):
+class TestLocalCode(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -94,6 +94,8 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         home = await self.web.get("/")
         self.assertEqual(home.status, 200)
         self.assertNotIn('type="password"', await home.text())
+        self.assertIn("<title>LocalCode</title>", await home.text())
+        self.assertIn("Mac Studio", await home.text())
         self.assertFalse((self.path / "access-key").exists())
         for header in [{"Host": "outside.example"}, {"Origin": "null"}, {"Origin": "https://example.org"}]:
             r = await self.web.get("/api/config", headers=header)
@@ -216,6 +218,68 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await app.post("/api/turn", json=request)).status, 409)
             request["repo"] = "../../example"
             self.assertEqual((await app.post("/api/turn", json=request)).status, 403)
+
+    async def test_brew_commands(self):
+        await self.send("brew upgrade", mode="brew", status=403)
+        self.assertEqual((await self.web.get("/api/brew/packages")).status, 403)
+        for unsafe in ("brew install anything", "brew update --force", "brew upgrade --force",
+                       "brew trust other/tap", "brew upgrade /tmp/test.rb", "brew --repo",
+                       "brew upgrade x;y", "brew list && id", "brew info $(whoami)", "brew list\nbrew update"):
+            with self.assertRaises(ValueError):
+                homebrew.parse(unsafe)
+        for prompt in ("Should I update OpenCode?", "brewery tour", "update OpenCode and remove Git"):
+            self.assertIsNone(homebrew.shell_request(prompt))
+        self.assertEqual(homebrew.parse("brew upgrade --dry-run node@22"), ["upgrade", "--dry-run", "node@22"])
+        self.assertNotIn("GH_TOKEN", homebrew.environment())
+        with patch.object(homebrew, "capture", return_value=(0, "anomalyco/tap/opencode-v2\n")):
+            with self.assertRaises(WorkerError):
+                await homebrew.resolve(["upgrade", "unknown/tap/opencode-v2"], {"opencode-v2": "2.2.5"})
+            with self.assertRaises(WorkerError):
+                await homebrew.resolve(["upgrade", "missing"], {})
+
+    async def test_brew_active_versions(self):
+        data = {"formulae": [{"name": "opencode-v2", "versions": ["2.2.5", "2.6.6"], "linked_version": "2.6.6"}],
+                "casks": [{"token": "sample", "versions": ["3.1"]}]}
+        with (patch.object(Path, "is_file", return_value=True),
+              patch.object(homebrew, "capture", return_value=(0, json.dumps(data)))):
+            self.assertEqual(await homebrew.installed(), {"opencode-v2": "2.6.6", "sample": "3.1"})
+
+    async def test_brew_upgrade(self):
+        with patch.dict(os.environ, STUDIO_BREW="1"):
+            client = TestClient(TestServer(server.application(self.path.resolve())))
+            await client.start_server()
+            self.addAsyncCleanup(client.close)
+        calls = []
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(turn, args):
+            calls.append(args)
+            if args == ["update"]:
+                entered.set()
+                await release.wait()
+            homebrew.log(turn, "ok\n")
+
+        with (patch.object(homebrew, "installed", side_effect=[{"opencode-v2": "2.2.5"}, {"opencode-v2": "2.6.6"}]),
+              patch.object(homebrew, "capture", return_value=(0, "anomalyco/tap/opencode-v2\n")),
+              patch.object(homebrew, "execute", execute)):
+            req = dict(mode="shell", prompt="Update OpenCode on this Mac if it’s not the latest version")
+            reply = await client.post("/api/turn", json=req)
+            self.assertEqual(reply.status, 202)
+            url = "/api/sessions/" + (await reply.json())["id"]
+            await asyncio.wait_for(entered.wait(), 3)
+            try:
+                self.assertEqual((await client.post(url + "/stop")).status, 409)
+                self.assertEqual((await client.post("/api/turn", json=req)).status, 409)
+            finally:
+                release.set()
+            await (await client.get(url + "/stream")).read()
+            turn = (await (await client.get(url)).json())["turns"][-1]
+            self.assertEqual(turn["mode"], "brew")
+            self.assertIn("2.2.5 → 2.6.6", turn["answer"])
+            self.assertEqual(calls, [["update"], ["upgrade", "anomalyco/tap/opencode-v2"]])
+            self.assertIn("Active OpenCode formula: 2.6.6", turn["activity"])
+            self.assertNotIn("shell", turn)
+            self.assertFalse(self.calls)
 
     async def test_shell_mode(self):
         await self.send(mode="shell", status=403)

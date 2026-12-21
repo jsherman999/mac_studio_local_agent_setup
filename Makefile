@@ -18,7 +18,7 @@ web:      ; uv run --script studio/server.py
 web-lan:  ; uv run --script studio/server.py --lan
 web-boot: ; bash scripts/60-studio-boot.sh
 web-install:
-	@test ! -e /Library/LaunchDaemons/com.local-agent.studio.plist || { echo "Studio is installed at boot. Use make web-boot to update it."; exit 1; }
+	@test ! -e /Library/LaunchDaemons/com.local-agent.studio.plist || { echo "LocalCode is installed at boot. Use make web-boot to update it."; exit 1; }
 	uv run --quiet --script studio/server.py --help >/dev/null
 	bash -c 'source scripts/lib.sh && need_macos && install_agent com.local-agent.studio'
 test:

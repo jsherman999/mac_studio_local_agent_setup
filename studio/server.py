@@ -22,7 +22,7 @@ from aiohttp import web
 from markdown_it import MarkdownIt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from studio import agents
+from studio import agents, homebrew
 from studio.github import GitHub, GitError, Publication
 from studio.workspace import Workspace, WorkerError
 
@@ -89,7 +89,7 @@ async def body(request):
     raise web.HTTPBadRequest(text="Expected JSON with text fields.")
 
 
-class Studio:
+class LocalCode:
     def __init__(self, directory):
         self.directory = directory.resolve()
         self.db = sqlite3.connect(directory / "sessions.sqlite3")
@@ -106,6 +106,7 @@ class Studio:
         self.active = {}
         self.publishing = {}
         self.github = GitHub(self.directory)
+        self.brew = os.getenv("STUDIO_BREW", "0") == "1"
         self.shell = os.getenv("STUDIO_SHELL", "0") == "1"
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
@@ -120,8 +121,9 @@ class Studio:
 
     async def close(self, app):
         tasks = [task for task, _ in self.active.values()]
-        for task in tasks:
-            task.cancel()
+        for task, turn in self.active.values():
+            if not self.updating(turn):
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.gather(*self.publishing.values(), return_exceptions=True)
         await self.client.aclose()
@@ -133,8 +135,19 @@ class Studio:
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
+            "brew": self.brew,
             "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user, "shell": self.shell,
         })
+
+    async def packages(self, request):
+        if not self.brew:
+            raise web.HTTPForbidden(text="Homebrew is disabled on this Mac.")
+        return web.json_response(await homebrew.installed())
+
+    @staticmethod
+    def updating(turn):
+        return (turn.get("mode") == "brew" and turn["status"] != "Queued"
+                and turn["brew"][0] in ("update", "outdated", "upgrade"))
 
     async def github_list(self, request):
         items = await self.github.catalog(request.query.get("refresh") == "1")
@@ -160,7 +173,7 @@ class Studio:
             action = data.get("action", "review")
             if action == "push" and (not last or data.get("version", "").split(".")[0] != last["head"]
                                      or data.get("target") != last["target"]):
-                raise GitError("Only a commit made in this Studio session can be pushed.")
+                raise GitError("Only a commit made in this LocalCode session can be pushed.")
             result = await Publication(self.github, job, name).run(data)
             if action == "review":
                 result["last"] = last
@@ -232,10 +245,25 @@ class Studio:
         sid = data.get("id", "")
         model = self.models.get(data.get("model"))
         mode = data.get("mode", "chat")
-        if not prompt or len(prompt) > 60000 or not model or mode not in ("chat", "search", "jev", "agent", "shell"):
+        if self.brew and mode == "shell" and (command := homebrew.shell_request(prompt)):
+            mode = "brew"
+        else:
+            command = prompt
+        if (not prompt or len(prompt) > 60000 or (not model and mode != "brew")
+                or mode not in ("chat", "search", "jev", "agent", "shell", "brew")):
             raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
-        turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
+        turn = dict(prompt=prompt, mode=mode, model=data.get("model", ""),
+                    name="Homebrew" if mode == "brew" else model["name"],
                     started=time.time(), answer="", status="Queued")
+        if mode == "brew":
+            if not self.brew:
+                raise web.HTTPForbidden(text="Homebrew is disabled on this Mac.")
+            if any(t["mode"] == "brew" for _, t in self.active.values()):
+                raise web.HTTPConflict(text="Another Homebrew job is running.")
+            try:
+                turn["brew"] = homebrew.parse(command)
+            except ValueError as exc:
+                raise web.HTTPBadRequest(text=str(exc)) from exc
         if mode == "shell" and (not self.shell or not model.get("worker")):
             raise web.HTTPForbidden(text="Choose a local OpenCode model with Mac shell enabled.")
         if mode == "search" and len(prompt) > 1000:
@@ -256,7 +284,7 @@ class Studio:
             if remote:
                 turn["ref"] = data.get("ref") or remote["default_branch"]
         if sid in self.active or sid in self.publishing or len(self.active) >= 6:
-            raise web.HTTPConflict(text="Session or Studio busy. Please wait for a turn to finish.")
+            raise web.HTTPConflict(text="Session or LocalCode busy. Please wait for a turn to finish.")
         if sid:
             self.session(sid)
         else:
@@ -285,17 +313,21 @@ class Studio:
 
     async def execute(self, model, history, turn):
         async with self.queue:
-            await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
+            if turn["mode"] == "brew":
+                turn["status"] = "Reading installed packages"
+                await homebrew.run(turn)
+            else:
+                await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
 
     def finish(self, sid, row, turn, task):
         if task.cancelled():
             turn["error"] = "Stopped"
         elif error := task.exception():
-            if isinstance(error, agents.Failure):
+            if isinstance(error, (agents.Failure, WorkerError)):
                 turn["error"] = str(error)
             else:
                 code = f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
-                turn["error"] = f"{turn['status']} failed ({code}). Check the service on the Studio."
+                turn["error"] = f"{turn['status']} failed ({code}). Check the service on the Mac Studio."
                 if turn["mode"] == "jev":
                     turn["error"] += " Check Jev before resubmitting."
         turn["seconds"] = round(time.time() - turn["started"], 1)
@@ -325,12 +357,14 @@ class Studio:
     async def stop(self, request):
         sid = request.match_info["sid"]
         if sid in self.active:
+            if self.updating(self.active[sid][1]):
+                raise web.HTTPConflict(text="Homebrew is updating. It will finish if you leave this page.")
             self.active[sid][0].cancel()
         return web.json_response({})
 
 
 def application(directory, subnet=None):
-    studio = Studio(directory)
+    studio = LocalCode(directory)
     app = web.Application(middlewares=[guard(subnet)], client_max_size=384 * 1024)
     app.on_response_prepare.append(headers)
     app.on_startup.append(studio.start)
@@ -343,6 +377,7 @@ def application(directory, subnet=None):
         app.router.add_get(path, static)
     app.add_routes([
         web.get("/api/config", studio.config),
+        web.get("/api/brew/packages", studio.packages),
         web.get("/api/github", studio.github_list),
         web.get("/api/github/tree", studio.github_tree),
         web.post("/api/sessions/{sid}/git", studio.git_action),

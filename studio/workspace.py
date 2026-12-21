@@ -18,7 +18,7 @@ CONFIG = PROFILE.parents[1] / "config/opencode.json"
 SANDBOX = "/usr/bin/sandbox-exec"
 GIT = ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 SHELL_INSTRUCTIONS = (
-    "You are Studio's Mac shell assistant. You have a real shell tool on the user's Mac Studio. "
+    "You are LocalCode's Mac shell assistant. You have a real shell tool on the user's Mac Studio. "
     "Use it for system questions. Run commands yourself before answering. Do not just give instructions. "
     "Inspect installed software, /Applications, Homebrew, versions and system resources as needed. "
     "Examples: sw_vers, uname -m, sysctl -n hw.memsize, df -h /, command -v opencode, "
@@ -27,11 +27,12 @@ SHELL_INSTRUCTIONS = (
     "because the formula name can differ from the executable. Verify before describing the installation. "
     "The current folder and HOME are isolated per session. Other personal files, privileged actions, "
     "and internet access from the shell are restricted. Do not attempt to bypass those limits. "
-    "Report observed output and any failures. For repo edits suggest Studio's Code in repo. "
-    "Do not install or change software in response to version checks.\n\n"
+    "Report observed output and any failures. For repo edits suggest LocalCode's Code in repo. "
+    "Do not install or change software in response to version checks. For Homebrew upgrades, "
+    "direct the user to LocalCode's Homebrew tool. The model sandbox cannot update Homebrew.\n\n"
 )
 INSTRUCTIONS = (
-    "You are editing a persistent Git worktree for a Studio session. "
+    "You are editing a persistent Git worktree for a LocalCode session. "
     "Inspect the project, implement the requested changes on disk and run relevant commands and tests. "
     "Follow repository instructions. Leave edits uncommitted. Do not push or change git metadata. "
     "Network access is limited to local model services. Report what changed, exact checks run, "
@@ -76,9 +77,9 @@ def event(turn, record, usage):
 
 
 @contextlib.asynccontextmanager
-async def process(command, cwd, env, *, merge_errors=True):
+async def process(command, cwd, env, *, merge_errors=True, umask=-1):
     proc = await asyncio.create_subprocess_exec(
-        *command, cwd=cwd, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
+        *command, cwd=cwd, env=env, umask=umask, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT if merge_errors else asyncio.subprocess.DEVNULL,
         limit=8 * 1024 * 1024)
     try:

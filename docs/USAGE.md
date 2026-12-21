@@ -1,7 +1,7 @@
 # Using the Mac Studio local-agent stack
 
 What runs on the Studio after `make all` and how to use the local models through the
-[optional browser app](STUDIO.md), Claude Code, the command line, OpenCode and the raw API.
+[LocalCode browser app](STUDIO.md), Claude Code, the command line, OpenCode and the raw API.
 
 ## From a phone or browser
 
@@ -13,11 +13,15 @@ Review the disclosure before running it. Chat alone uses local inference.
 
 For automatic startup on reboot, stop the foreground server and run
 `make web-boot`. Use `make web-install` for startup at login or `make web`
-for loopback only. Studio is separate from `make all` and Night Elves.
+for loopback only. LocalCode is separate from `make all` and Night Elves.
 
 Use [Mac shell](STUDIO.md#mac-shell) for machine checks without a repository.
 Tap **Shell**, choose a supported model and select **Run on Mac**. On an
 existing answer, **Use Mac shell** copies the question into shell mode.
+
+With [Homebrew enabled](STUDIO.md#homebrew), tap **More tools** (sliders),
+then **Homebrew**. Choose **Check for updates**, **Upgrade OpenCode** or
+an installed package and tap **Run brew**. Return to the session for results.
 
 To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
 Choose **Code in repo**, select a project and model, enter your task and
@@ -46,7 +50,7 @@ private repository reads and direct pushes to `main`.
 
 - `make web-boot` installs `com.local-agent.studio` on loopback and one private
   LAN address on port 8780. It replaces the login service. The page can load
-  before the model servers and SearXNG are ready. See [Studio](STUDIO.md)
+  before the model servers and SearXNG are ready. See [LocalCode](STUDIO.md)
   for service checks and restart commands.
 
 **After login (LaunchAgents, your user)**
@@ -60,7 +64,7 @@ after Podman starts SearXNG. Its successful exit is expected.
 | `com.nightelves.qwen4` | Qwen4 routing, review and fallback | `127.0.0.1:18946` |
 | `com.local-agent.inkling-server` | Inkling 2 Mini, fast requests and small edits | `127.0.0.1:8766` |
 | `com.local-agent.searxng` | Podman VM and the SearXNG container | `127.0.0.1:8888`, localhost only |
-| `com.local-agent.studio` (only with `make web-install`) | Studio browser app | Loopback and one private LAN address on port 8780 |
+| `com.local-agent.studio` (only with `make web-install`) | LocalCode browser app | Loopback and one private LAN address on port 8780 |
 | `com.local-agent.lock-at-login` | Locks the session 15 s after auto-login | — |
 
 Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
@@ -72,7 +76,7 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
 - **OpenCode** runs on demand. MCP's `local_agent_task` creates a fresh worktree
-  per task. Studio runs a private OpenCode server per turn in a macOS sandbox
+  per task. LocalCode runs a private OpenCode server per turn in a macOS sandbox
   and reuses the same worktree for all coding turns in a session.
 
 **Checking and restarting**

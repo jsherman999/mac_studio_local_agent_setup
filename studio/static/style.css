@@ -99,6 +99,8 @@ header { padding: 0 22px 0 28px; height: 62px; flex: none; border-bottom: 1px so
 #send, #stop { background: var(--blue); color: white; width: 36px; height: 36px; border-radius: 50% }
 #send svg { width: 21px; height: 21px }
 #modeBar { background: var(--side); border-radius: 12px; padding: 6px 12px 12px; margin-bottom: 6px }
+#brewFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 0 6px }
+#brewFields select { min-width: 0; text-overflow: ellipsis }
 #modeBar input, #modeBar select { background: var(--paper); margin: 6px 0 }
 #modeBar select:disabled { opacity: 1; color: var(--ink) }
 .activity { margin: 10px 0; color: var(--dim); font-size: 13px }

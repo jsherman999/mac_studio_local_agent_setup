@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the Studio UI at boot under the invoking account. Keep just one listener.
+# Install the LocalCode UI at boot under the invoking account. Keep just one listener.
 source "$(dirname "$0")/lib.sh"
 need_macos
 [[ $EUID -ne 0 ]] || die "Run make web-boot as the Mac user. The installer uses sudo when needed."
@@ -46,9 +46,9 @@ for i in {1..45}; do
     if [[ -f "$agent" ]]; then
       mv "$agent" "$logs/$label.login-$(date +%s).plist"
     fi
-    log "Studio starts at boot as $(id -un). Logs are in $logs/studio.log"
+    log "LocalCode starts at boot as $(id -un). Logs are in $logs/studio.log"
     exit 0
   fi
   sleep 1
 done
-die "Studio has not answered yet. Check $logs/studio.log and the LAN interface."
+die "LocalCode has not answered yet. Check $logs/studio.log and the LAN interface."

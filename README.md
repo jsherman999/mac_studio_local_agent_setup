@@ -9,10 +9,10 @@ remains available.
 Claude Code can also delegate work through an MCP server. Local tools read files,
 analyze data and prepare compact results for the driver to check.
 
-Use [Studio in a browser](#chat-from-a-browser) on your LAN to chat, search the web,
+Use [LocalCode in a browser](#chat-from-a-browser) on your LAN to chat, search the web,
 run Jev tasks, browse GitHub, and edit, test and publish code from a laptop or phone.
 
-![Studio opening screen with session history and local model picker](docs/studio.png)
+![LocalCode opening screen with session history and local model picker](docs/studio.png)
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
     LMS[llama.cpp Nano :18947<br/>Qwen4 :18946 and Inkling :8766]
     SX[SearXNG :8888<br/>Podman]
     OC[OpenCode<br/>local-only worker]
-    UI[Studio web app<br/>optional LAN :8780]
+    UI[LocalCode web app<br/>optional LAN :8780]
     JEV[Jev browser service<br/>optional :8776]
     WT[(git worktrees)]
   end
@@ -65,9 +65,9 @@ flowchart LR
 | Qwen4 35B A3B | Night Elves routing, local review, research checks and vision or prose fallback, OpenCode titles | llama.cpp b13407, `127.0.0.1:18946` |
 | Inkling 2 Mini | Fast MCP requests and a limited trial for small edits with tests | erisinky Metal, `127.0.0.1:8766` |
 | SearXNG | Private metasearch with a JSON API | Podman, `127.0.0.1:8888` |
-| Studio web app | Saved chat, browser, repository edits, tests and diffs | Port 8780, `make web-lan` or `make web-boot` |
-| `local-agent` MCP server | 10 tools that wrap all of the above | `mcp_server/local_agent_mcp.py` |
-| OpenCode | Local coding agent for MCP and Studio | MCP uses `~/.config/opencode/opencode.json`. Studio uses [the bundled configuration](config/opencode.json) |
+| LocalCode web app | Chat, browser, coding, GitHub and Homebrew tools | Port 8780, `make web-lan` or `make web-boot` |
+| `local-agent` MCP server | 10 tools for local inference, search, files and coding | `mcp_server/local_agent_mcp.py` |
+| OpenCode | Local coding agent for MCP and LocalCode | MCP uses `~/.config/opencode/opencode.json`. LocalCode uses [the bundled configuration](config/opencode.json) |
 | Delegation policy | Tells Opus when to delegate and how to verify | `~/.claude/CLAUDE.md` (managed block) |
 | `local-delegate` subagent | Runs on Haiku and keeps tool chatter out of the main context | `~/.claude/agents/` |
 | Read hook | Blocks whole-file reads over 256 KB and points to local tools | `~/.claude/hooks/` |
@@ -132,25 +132,35 @@ keeps sessions across devices.
 Open **Browser**, **Sources** or **Code** for a side view.
 
 For automatic startup, stop the foreground server and run `make web-boot` as
-your Mac user. This uses sudo to install a LaunchDaemon that runs Studio under
+your Mac user. This uses sudo to install a LaunchDaemon that runs LocalCode under
 your account at boot. The model and search services still start at login.
 For login-only startup use `make web-install`. For loopback only use `make web`.
 
 ### Ask a model to run Mac commands
 
 After `make opencode`, set `STUDIO_SHELL=1` in
-`~/.config/local-agent/local-agent.env` and restart Studio. Select **Shell**
+`~/.config/local-agent/local-agent.env` and restart LocalCode. Select **Shell**
 beside the model picker, describe a check and tap **Run on Mac**. You can
 also select **Use Mac shell** under an existing chat reply to reuse the prompt.
 The [Mac shell guide](docs/STUDIO.md#mac-shell) explains what the model can
 inspect. No repository selection is needed.
+
+### Manage Homebrew packages
+
+Set `STUDIO_BREW=1` in `~/.config/local-agent/local-agent.env` and
+[restart LocalCode](docs/STUDIO.md#access-and-maintenance). Reload the page.
+Tap **Homebrew** under a new prompt or open **More tools** (sliders) and
+choose **Homebrew**. Select **Upgrade OpenCode** or another installed package,
+check the command and tap **Run brew**. The Mac runs the command directly
+and saves the output in the session. See the [Homebrew guide](docs/STUDIO.md#homebrew)
+for previews, supported commands and limits.
 
 ### Edit and test a local repository
 
 After `make opencode`, set `STUDIO_REPOS` in
 `~/.config/local-agent/local-agent.env` to trusted Git checkouts under
 `LOCAL_AGENT_ALLOWED_ROOTS`, for example `STUDIO_REPOS=~/src/one:~/src/two`.
-Restart Studio and reload the page.
+Restart LocalCode and reload the page.
 
 1. Choose **Code in repo**, a repository and a local model.
 2. Describe the change and the checks you want. Select **Run agent**.
@@ -162,9 +172,9 @@ Follow-ups use the same Git worktree. Your original checkout stays untouched.
 ### Browse GitHub and publish changes
 
 To enable GitHub, sign in once with `gh auth login --hostname github.com` on the
-Mac under the Studio service account. If already signed in, check `gh auth status`.
+Mac under the LocalCode service account. If already signed in, check `gh auth status`.
 Set `STUDIO_GITHUB_USER` to that GitHub login in the same environment file,
-then restart Studio. Keep credentials out of this file and the browser.
+then restart LocalCode. Keep credentials out of this file and the browser.
 
 - Open **GitHub** to search your public and private repositories. Select a
   branch and browse files, or choose **Code in repo** to start work on the Mac.
@@ -174,14 +184,16 @@ then restart Studio. Keep credentials out of this file and the browser.
   publish elsewhere. Local commits stay on the worktree's `studio/…` branch.
   Pushes are fast-forward only and respect GitHub branch protection.
 
-See the [Studio guide](docs/STUDIO.md#github) for account setup, publishing
+See the [LocalCode guide](docs/STUDIO.md#github) for account setup, publishing
 limits and retrying a failed push.
 
 **Every device on the selected subnet can read and delete chats and use enabled
-tools, including reading private repositories, running commands and pushing
-directly to `main` under your account.** HTTP is unencrypted. Only use a trusted private
-network. Leave both `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty to disable
-repository access. Use `STUDIO_SHELL=0` to disable standalone shell commands.
+tools, including reading private repositories, running commands, upgrading
+packages and pushing directly to `main` under your account.** HTTP is unencrypted.
+Only use a trusted private network. Leave both `STUDIO_REPOS` and
+`STUDIO_GITHUB_USER` empty to disable repository access.
+Use `STUDIO_SHELL=0` to disable standalone shell commands.
+Set `STUDIO_BREW=0` to disable Homebrew separately.
 **Web** sends the prompt to search engines through SearXNG. **Run Jev** may
 incur hosted charges.
 
@@ -420,22 +432,23 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 
 ```
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
-studio/                         local web app, agent integrations and browser assets
+studio/                         LocalCode web app, agent integrations and browser assets
 studio/workspace.py             session worktrees, OpenCode command logs and Git diffs
 studio/github.py                account repository browser, commit review and branch pushes
+studio/homebrew.py              Homebrew package listing, checks and upgrades
 studio/worker.sb                macOS sandbox profile for repository tasks
 inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists
 claude/                         CLAUDE.md policy, subagent, Read hook + settings snippet
 scripts/studio_models.py        verified downloads of the Studio models and llama.cpp releases
 scripts/00..50-*.sh             phased, idempotent setup (repeat `make inkling` to rebuild just the fast worker)
-scripts/60-studio-boot.sh       install Studio as a user-owned process at boot
+scripts/60-studio-boot.sh       install LocalCode as a user-owned process at boot
 scripts/launchd/                launchd start scripts for local services
 tools/local-tool                call any MCP tool from the shell (no Claude needed)
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
 tools/model-trials/             speed, quality and multi-step agent benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
-docs/STUDIO.md                  LAN setup, tools, network access and session storage
+docs/STUDIO.md                  LocalCode setup, tools, network access and session storage
 tests/test_studio.py            HTTP, tool, sandbox and worktree tests
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)

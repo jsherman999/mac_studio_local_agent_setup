@@ -257,7 +257,7 @@ class Publication:
                 if not changed:
                     raise GitError("There are no changes to commit.")
                 commit = await git("commit-tree", tree, "-p", head, "-m", message)
-                await git("update-ref", "-m", "Studio commit", "refs/heads/" + job.branch, commit, head)
+                await git("update-ref", "-m", "LocalCode commit", "refs/heads/" + job.branch, commit, head)
                 head = commit
                 del env["GIT_INDEX_FILE"]
                 await git("read-tree", head)
