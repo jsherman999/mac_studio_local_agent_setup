@@ -5,9 +5,11 @@
 # ///
 """Exercise the web harness with an isolated database and mock local services."""
 import asyncio
+import ipaddress
 import json
 import logging
 import os
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -20,14 +22,15 @@ from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0", STUDIO_BREW="0",
+os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0",
+                  STUDIO_SHELL_LAN="",
                   LOCAL_MODEL_GENERAL="mistral-5-nano", LOCAL_LLM_ENGINE="llama.cpp",
                   STUDIO_JEV_URL="http://127.0.0.1:8776", JEV_API_TOKEN="fake-jev-key",
                   LOCAL_LLM_BASE_URL="http://127.0.0.1:18947/v1", LOCAL_LLM_API_KEY="fake-key",
                   LOCAL_MODEL_CODER="mistral-5-nano", LOCAL_LLM_BASE_URL_CODER="",
                   LOCAL_MODEL_FAST="inkling-2-mini-metal", LOCAL_LLM_BASE_URL_FAST="http://127.0.0.1:8766/v1",
                   SEARXNG_URL="http://127.0.0.1:8888")
-from studio import homebrew, server
+from studio import server
 from studio.server import agents
 from studio.github import GitHub, GitError, origin_name
 from studio.workspace import Workspace, WorkerError, capture, event
@@ -219,67 +222,88 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
             request["repo"] = "../../example"
             self.assertEqual((await app.post("/api/turn", json=request)).status, 403)
 
-    async def test_brew_commands(self):
-        await self.send("brew upgrade", mode="brew", status=403)
-        self.assertEqual((await self.web.get("/api/brew/packages")).status, 403)
-        for unsafe in ("brew install anything", "brew update --force", "brew upgrade --force",
-                       "brew trust other/tap", "brew upgrade /tmp/test.rb", "brew --repo",
-                       "brew upgrade x;y", "brew list && id", "brew info $(whoami)", "brew list\nbrew update"):
-            with self.assertRaises(ValueError):
-                homebrew.parse(unsafe)
-        for prompt in ("Should I update OpenCode?", "brewery tour", "update OpenCode and remove Git"):
-            self.assertIsNone(homebrew.shell_request(prompt))
-        self.assertEqual(homebrew.parse("brew upgrade --dry-run node@22"), ["upgrade", "--dry-run", "node@22"])
-        self.assertNotIn("GH_TOKEN", homebrew.environment())
-        with patch.object(homebrew, "capture", return_value=(0, "anomalyco/tap/opencode-v2\n")):
+    async def test_retired_brew_tool(self):
+        await self.send("brew upgrade", mode="brew", status=400)
+        self.assertEqual((await self.web.get("/api/brew/packages")).status, 404)
+        self.assertNotIn('id="brew"', await (await self.web.get("/")).text())
+        self.assertNotIn("brew", await (await self.web.get("/api/config")).json())
+
+    async def test_full_shell_access(self):
+        # Use a test identity so these checks can also run in a root-owned CI container.
+        user = pwd.getpwuid(os.geteuid())
+        with (patch.dict(os.environ, STUDIO_SHELL="full", STUDIO_SHELL_LAN="192.168.9.0/24"),
+              patch.object(os, "geteuid", return_value=501),
+              patch.object(pwd, "getpwuid", return_value=user)):
+            server_state = server.LocalCode(self.path.resolve(), ipaddress.ip_network("192.168.8.0/24"))
+            self.addCleanup(server_state.db.close)
+            peer = type("Peer", (), {"remote": "192.168.8.2"})()
+            self.assertFalse(server_state.shell_enabled(peer))
+            peer.remote = "127.0.0.1"
+            self.assertTrue(server_state.shell_enabled(peer))
+            with patch.object(os, "geteuid", return_value=0):
+                self.assertFalse(server_state.shell_enabled(peer))
+            app = TestClient(TestServer(server.application(self.path.resolve(), ipaddress.ip_network("192.168.9.0/24"))))
+            await app.start_server()
+            self.addAsyncCleanup(app.close)
+            config = await (await app.get("/api/config")).json()
+            self.assertTrue(config["shell"])
+            self.assertEqual(config["shellUser"], user.pw_name)
+            req = dict(mode="shell", model=self.model, prompt="brew --version")
+            for wrong in ("", "someone-else"):
+                response = await app.post("/api/turn", json=dict(req, shellUser=wrong))
+                self.assertEqual(response.status, 409)
+            req.update(shellUser=user.pw_name, repo="/tmp", home="/tmp", shell="/bin/false")
+            with patch.object(Workspace, "run", autospec=True) as worker:
+                response = await app.post("/api/turn", json=req)
+                self.assertEqual(response.status, 202)
+                sid = (await response.json())["id"]
+                await (await app.get("/api/sessions/" + sid + "/stream")).read()
+                job, _, turn, context = worker.await_args.args
+                self.assertTrue(job.full_shell)
+                self.assertIsNone(job.repo)
+                self.assertEqual(job.home, Path(user.pw_dir))
+                self.assertEqual(job.env["HOME"], user.pw_dir)
+                self.assertEqual(job.env["SHELL"], user.pw_shell or "/bin/zsh")
+                self.assertEqual(job.env["USER"], user.pw_name)
+                self.assertEqual(job.work, job.home)
+                self.assertNotIn("JEV_API_TOKEN", job.env)
+                self.assertIn(sid, job.env["OPENCODE_DB"])
+                self.assertEqual(turn["mode"], "shell")
+                self.assertEqual(turn["shellUser"], user.pw_name)
+                self.assertNotIn("brew", turn)
+                self.assertIn("Current request", context)
             with self.assertRaises(WorkerError):
-                await homebrew.resolve(["upgrade", "unknown/tap/opencode-v2"], {"opencode-v2": "2.2.5"})
+                Workspace(self.path.resolve(), self.path, sid, full_shell=True)
+
+    @unittest.skipIf(os.geteuid() == 0, "host shell cannot run as root")
+    async def test_host_and_worker_separation(self):
+        root, sid = self.path.resolve(), "cc" * 16
+        host = Workspace(root, None, sid, full_shell=True)
+        limited = Workspace(root, None, sid)
+        self.assertNotEqual(host.base, limited.base)
+        self.assertNotIn("OPENCODE_CONFIG_CONTENT", limited.env)
+        self.assertIn("OPENCODE_CONFIG", limited.env)
+        self.assertNotIn("OPENCODE_CONFIG", host.env)
+        config = json.loads(host.env["OPENCODE_CONFIG_CONTENT"])
+        self.assertTrue(config["providers"])
+        self.assertEqual(config["permissions"], [{"action": "*", "resource": "*", "effect": "allow"}])
+        with patch("studio.workspace.SANDBOX", "/no-sandbox-exec"):
+            await host.prepare()
             with self.assertRaises(WorkerError):
-                await homebrew.resolve(["upgrade", "missing"], {})
-
-    async def test_brew_active_versions(self):
-        data = {"formulae": [{"name": "opencode-v2", "versions": ["2.2.5", "2.6.6"], "linked_version": "2.6.6"}],
-                "casks": [{"token": "sample", "versions": ["3.1"]}]}
-        with (patch.object(Path, "is_file", return_value=True),
-              patch.object(homebrew, "capture", return_value=(0, json.dumps(data)))):
-            self.assertEqual(await homebrew.installed(), {"opencode-v2": "2.6.6", "sample": "3.1"})
-
-    async def test_brew_upgrade(self):
-        with patch.dict(os.environ, STUDIO_BREW="1"):
-            client = TestClient(TestServer(server.application(self.path.resolve())))
-            await client.start_server()
-            self.addAsyncCleanup(client.close)
-        calls = []
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        async def execute(turn, args):
-            calls.append(args)
-            if args == ["update"]:
-                entered.set()
-                await release.wait()
-            homebrew.log(turn, "ok\n")
-
-        with (patch.object(homebrew, "installed", side_effect=[{"opencode-v2": "2.2.5"}, {"opencode-v2": "2.6.6"}]),
-              patch.object(homebrew, "capture", return_value=(0, "anomalyco/tap/opencode-v2\n")),
-              patch.object(homebrew, "execute", execute)):
-            req = dict(mode="shell", prompt="Update OpenCode on this Mac if it’s not the latest version")
-            reply = await client.post("/api/turn", json=req)
-            self.assertEqual(reply.status, 202)
-            url = "/api/sessions/" + (await reply.json())["id"]
-            await asyncio.wait_for(entered.wait(), 3)
-            try:
-                self.assertEqual((await client.post(url + "/stop")).status, 409)
-                self.assertEqual((await client.post("/api/turn", json=req)).status, 409)
-            finally:
-                release.set()
-            await (await client.get(url + "/stream")).read()
-            turn = (await (await client.get(url)).json())["turns"][-1]
-            self.assertEqual(turn["mode"], "brew")
-            self.assertIn("2.2.5 → 2.6.6", turn["answer"])
-            self.assertEqual(calls, [["update"], ["upgrade", "anomalyco/tap/opencode-v2"]])
-            self.assertIn("Active OpenCode formula: 2.6.6", turn["activity"])
-            self.assertNotIn("shell", turn)
-            self.assertFalse(self.calls)
+                await limited.prepare()
+        # Exercise both the server and CLI launch without running a model or sudo.
+        fake = root / "fake-opencode"
+        fake.write_text("""#!/bin/sh
+case "$1" in
+  serve) echo "listening on http://127.0.0.1:11111"; exec sleep 10 ;;
+  run) test "$HOME" = "$PWD" && echo '{"type":"text","part":{"text":"done"}}' ;;
+esac
+""")
+        fake.chmod(0o700)
+        with patch.object(Workspace, "sandbox", side_effect=AssertionError("unexpected sandbox")):
+            turn = {"prompt": "show version", "answer": ""}
+            await host.invoke(str(fake), self.model, turn, {}, "")
+            self.assertEqual(turn["answer"], "done")
 
     async def test_shell_mode(self):
         await self.send(mode="shell", status=403)
@@ -292,11 +316,13 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
 
         async def shell(workspace, model, turn, context):
             self.assertIsNone(workspace.repo)
+            self.assertFalse(workspace.full_shell)
             self.assertIn("Current request", context)
             jobs.append(workspace.work)
             turn.update(answer="arm64", activity="$ uname -m  [exit 0]")
 
         req = dict(mode="shell", model=self.model, prompt="Check the processor", repo="../../other", shell="/tmp")
+        self.assertEqual((await app.post("/api/turn", json=dict(req, shellUser="admin"))).status, 409)
         with patch.object(Workspace, "run", shell):
             for _ in range(2):
                 response = await app.post("/api/turn", json=req)

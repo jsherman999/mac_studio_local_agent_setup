@@ -9,6 +9,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import pwd
 import re
 import secrets
 import sqlite3
@@ -22,7 +23,7 @@ from aiohttp import web
 from markdown_it import MarkdownIt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from studio import agents, homebrew
+from studio import agents
 from studio.github import GitHub, GitError, Publication
 from studio.workspace import Workspace, WorkerError
 
@@ -90,7 +91,7 @@ async def body(request):
 
 
 class LocalCode:
-    def __init__(self, directory):
+    def __init__(self, directory, subnet=None):
         self.directory = directory.resolve()
         self.db = sqlite3.connect(directory / "sessions.sqlite3")
         self.db.row_factory = sqlite3.Row
@@ -106,8 +107,10 @@ class LocalCode:
         self.active = {}
         self.publishing = {}
         self.github = GitHub(self.directory)
-        self.brew = os.getenv("STUDIO_BREW", "0") == "1"
-        self.shell = os.getenv("STUDIO_SHELL", "0") == "1"
+        # Existing STUDIO_SHELL=1 installations stay sandboxed on upgrade.
+        self.shell = os.getenv("STUDIO_SHELL", "0")
+        self.shell_user = pwd.getpwuid(os.geteuid()).pw_name if self.shell == "full" else ""
+        self.shell_lan = subnet is not None and str(subnet) == os.getenv("STUDIO_SHELL_LAN")
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
         agents.local(agents.CFG.searxng_url)
@@ -121,13 +124,19 @@ class LocalCode:
 
     async def close(self, app):
         tasks = [task for task, _ in self.active.values()]
-        for task, turn in self.active.values():
-            if not self.updating(turn):
-                task.cancel()
+        for task in tasks:
+            task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.gather(*self.publishing.values(), return_exceptions=True)
         await self.client.aclose()
         self.db.close()
+
+    def shell_enabled(self, request):
+        # If the Mac joins another subnet, keep full Shell on loopback only.
+        return self.shell == "1" or (
+            self.shell == "full" and os.geteuid() != 0 and
+            (self.shell_lan or ipaddress.ip_address(request.remote).is_loopback)
+        )
 
     async def config(self, request):
         # At boot the web daemon can start before the user's local model servers.
@@ -135,19 +144,10 @@ class LocalCode:
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
-            "brew": self.brew,
-            "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user, "shell": self.shell,
+            "shell": self.shell_enabled(request),
+            "shellUser": self.shell_user if self.shell_enabled(request) else "",
+            "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user,
         })
-
-    async def packages(self, request):
-        if not self.brew:
-            raise web.HTTPForbidden(text="Homebrew is disabled on this Mac.")
-        return web.json_response(await homebrew.installed())
-
-    @staticmethod
-    def updating(turn):
-        return (turn.get("mode") == "brew" and turn["status"] != "Queued"
-                and turn["brew"][0] in ("update", "outdated", "upgrade"))
 
     async def github_list(self, request):
         items = await self.github.catalog(request.query.get("refresh") == "1")
@@ -245,27 +245,22 @@ class LocalCode:
         sid = data.get("id", "")
         model = self.models.get(data.get("model"))
         mode = data.get("mode", "chat")
-        if self.brew and mode == "shell" and (command := homebrew.shell_request(prompt)):
-            mode = "brew"
-        else:
-            command = prompt
-        if (not prompt or len(prompt) > 60000 or (not model and mode != "brew")
-                or mode not in ("chat", "search", "jev", "agent", "shell", "brew")):
+        if (not prompt or len(prompt) > 60000 or not model
+                or mode not in ("chat", "search", "jev", "agent", "shell")):
             raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
-        turn = dict(prompt=prompt, mode=mode, model=data.get("model", ""),
-                    name="Homebrew" if mode == "brew" else model["name"],
+        turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
                     started=time.time(), answer="", status="Queued")
-        if mode == "brew":
-            if not self.brew:
-                raise web.HTTPForbidden(text="Homebrew is disabled on this Mac.")
-            if any(t["mode"] == "brew" for _, t in self.active.values()):
-                raise web.HTTPConflict(text="Another Homebrew job is running.")
-            try:
-                turn["brew"] = homebrew.parse(command)
-            except ValueError as exc:
-                raise web.HTTPBadRequest(text=str(exc)) from exc
-        if mode == "shell" and (not self.shell or not model.get("worker")):
-            raise web.HTTPForbidden(text="Choose a local OpenCode model with Mac shell enabled.")
+        if mode == "shell":
+            if not self.shell_enabled(request) or not model.get("worker"):
+                raise web.HTTPForbidden(text="Choose a local OpenCode model with Mac shell enabled.")
+            # Reject stale clients showing the limited-shell UI. The client cannot
+            # select the account, privileges or worker configuration.
+            if data.get("shellUser", "") != self.shell_user:
+                raise web.HTTPConflict(text="Shell settings changed. Reload LocalCode before running commands.")
+            if self.shell_user:
+                if not ipaddress.ip_address(request.remote).is_loopback and "Origin" not in request.headers:
+                    raise web.HTTPForbidden(text="Open Shell from this Mac's LocalCode page.")
+                turn["shellUser"] = self.shell_user
         if mode == "search" and len(prompt) > 1000:
             raise web.HTTPBadRequest(text="Keep the search query under 1,000 characters.")
         if mode == "jev":
@@ -313,11 +308,7 @@ class LocalCode:
 
     async def execute(self, model, history, turn):
         async with self.queue:
-            if turn["mode"] == "brew":
-                turn["status"] = "Reading installed packages"
-                await homebrew.run(turn)
-            else:
-                await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
+            await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
 
     def finish(self, sid, row, turn, task):
         if task.cancelled():
@@ -357,14 +348,12 @@ class LocalCode:
     async def stop(self, request):
         sid = request.match_info["sid"]
         if sid in self.active:
-            if self.updating(self.active[sid][1]):
-                raise web.HTTPConflict(text="Homebrew is updating. It will finish if you leave this page.")
             self.active[sid][0].cancel()
         return web.json_response({})
 
 
 def application(directory, subnet=None):
-    studio = LocalCode(directory)
+    studio = LocalCode(directory, subnet)
     app = web.Application(middlewares=[guard(subnet)], client_max_size=384 * 1024)
     app.on_response_prepare.append(headers)
     app.on_startup.append(studio.start)
@@ -377,7 +366,6 @@ def application(directory, subnet=None):
         app.router.add_get(path, static)
     app.add_routes([
         web.get("/api/config", studio.config),
-        web.get("/api/brew/packages", studio.packages),
         web.get("/api/github", studio.github_list),
         web.get("/api/github/tree", studio.github_tree),
         web.post("/api/sessions/{sid}/git", studio.git_action),

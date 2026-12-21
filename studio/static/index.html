@@ -51,20 +51,6 @@
                   <select id="repo" aria-label="Repository"><option value="">Choose a local repository…</option></select>
                   <button id="pickGitHub" type="button" hidden><i data-icon="branch"></i>GitHub</button>
                 </div>
-                <div id="brewFields" hidden>
-                  <select id="brewAction" aria-label="Homebrew action">
-                    <option value="">Choose a command…</option>
-                    <option value="brew outdated --verbose">Check for updates</option>
-                    <option value="brew update">Refresh Homebrew</option>
-                    <option value="brew list --versions">List installed versions</option>
-                    <option value="brew upgrade opencode-v2">Upgrade OpenCode</option>
-                    <option value="brew upgrade --dry-run">Preview all upgrades</option>
-                    <option value="brew upgrade">Upgrade all packages</option>
-                    <option value="brew doctor">Run diagnostics</option>
-                    <option value="brew --version">Homebrew version</option>
-                  </select>
-                  <select id="brewPackage" aria-label="Upgrade installed package"></select>
-                </div>
                 <small id="hint"></small>
               </div>
               <textarea id="prompt" rows="2" maxlength="60000" placeholder="Ask anything, or describe a task…" aria-label="Prompt" required></textarea>
@@ -87,7 +73,6 @@
               <button id="write"><i data-icon="code"></i>Write code</button>
               <button id="search"><i data-icon="search"></i>Search the web</button>
               <button id="jev"><i data-icon="pointer"></i>Use Jev</button>
-              <button id="brew" hidden><i data-icon="package"></i>Homebrew</button>
             </div>
           </div>
         </section>

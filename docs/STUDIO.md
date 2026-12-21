@@ -6,7 +6,7 @@ doesn't import Claude, Codex, OpenCode or Night Elves conversations.
 
 **Upgrading from Studio?** LocalCode is the new app name. The Mac Studio is
 the host. The URL, saved sessions, worktrees and launchd service stay the
-same. Existing `STUDIO_*` settings and `studio/` paths still work.
+same. Session data and worktrees keep their existing `studio/` paths.
 
 ![A local answer and its Python code open side by side](studio-code.png)
 
@@ -63,8 +63,8 @@ in place. The LocalCode API also accepts requests without an access key.
   and use the menu beside its title to rename or delete it.
 - LocalCode runs one turn at a time across sessions. Leave the tab or reload
   to reconnect to a running turn. **Stop** cancels a model request. Some
-  engines may finish their current generation after disconnection. Homebrew
-  jobs continue in the background.
+  engines may finish their current generation after disconnection. Stopping
+  a shell command can leave partial changes on the Mac.
 - Recent complete prompt and answer pairs follow a model switch, within the
   configured character budget. Previous web excerpts stay in Sources. The
   tools get just the new task. Incomplete turns are omitted from model history.
@@ -133,92 +133,89 @@ The default `STUDIO_JEV_URL` is `http://127.0.0.1:8776`. Set
 
 ### Mac shell
 
-Plain chat answers from the model. **Shell** lets the model run commands on
-the Mac without choosing a repository. To enable it, install OpenCode v2 with
-`make opencode`, set `STUDIO_SHELL=1` in `~/.config/local-agent/local-agent.env`
-and [restart LocalCode](#access-and-maintenance). Reload open tabs. This setting
-is independent of `STUDIO_REPOS` and `STUDIO_GITHUB_USER`.
+1. Select **Shell** beside the model picker or **Mac shell** in **More tools**.
+   On an existing chat answer, **Use Mac shell** loads the question for review.
+2. Check the label. **Full shell** shows the Mac account that will run the
+   commands. Choose an OpenCode model, enter a command or describe the task
+   and tap **Run on Mac**. Try “Run `id -un`, `pwd` and `sw_vers`.”
+3. Read **Commands and tool activity** for the commands, output and exit
+   codes. Follow-ups reuse the full Shell conversation. Tap **Shell** again
+   or close the mode bar to go back to chat.
 
-1. Tap **Shell** beside the model picker or choose **Mac shell** from the
-   tools menu. To retry an earlier chat question, tap **Use Mac shell** under
-   its answer. An existing draft is preserved.
-2. Select an OpenCode model, enter your request and tap **Run on Mac**.
-   Try “Run sw_vers and uname -m” or “Is OpenCode on this Mac up to date?”
-   Mistral 5 Nano, Qwen4 35B A3B and Inkling 2 Mini support the shell.
-3. Check **Commands and tool activity** for commands, output and exit codes.
-   Follow-ups reuse the session's shell files and OpenCode conversation.
-   Tap **Shell** again or close the mode bar to return to plain chat.
+![Full Shell on a phone with a sample Mac account and a version check](studio-shell.png)
 
-![Qwen running uname and sw_vers from the Mac shell on a phone](studio-shell.png)
+#### Configure access
 
-**Anyone on the served subnet can use enabled shell access.** Commands run in
-a macOS sandbox. They can inspect system information, installed programs,
-Homebrew packages and accessible processes. The shell uses a separate home
-and a writable folder at `~/.local/share/local-agent/studio/shells/<session ID>/work`.
-Personal files, admin commands and arbitrary network connections are restricted.
-Some tools, including privileged macOS executables such as `ps`, may fail.
-Use **Code in repo** to edit project files and run tests in a Git worktree.
+Install OpenCode v2 with `make opencode`. Edit `~/.config/local-agent/local-agent.env`,
+[restart LocalCode](#access-and-maintenance) while idle and reload open tabs.
+Mistral 5 Nano, Qwen4 35B A3B and Inkling 2 Mini support Shell.
 
-For OpenCode version questions, LocalCode requests the
+| Setting | Access |
+|---|---|
+| `STUDIO_SHELL=0` | Shell off, the default |
+| `STUDIO_SHELL=1` | Limited shell in a per-session macOS sandbox, including for existing installations |
+| `STUDIO_SHELL=full` | Shell runs as the non-root service account, starting in its home directory |
+
+Full Shell is available on loopback by default. To allow it on your trusted
+LAN, set `STUDIO_SHELL_LAN` to the exact subnet shown by `make web-lan` or
+in the boot service's `studio.log`. For example, if the service reports
+`192.168.1.0/24`, the settings would be
+
+```ini
+STUDIO_SHELL=full
+STUDIO_SHELL_LAN=192.168.1.0/24
+```
+
+**Any device on that subnet can ask the model to run commands without signing
+in. Passwordless sudo on the account gives those devices root access.** The
+subnet check does not identify devices or distinguish two networks using the
+same addresses. Leave `STUDIO_SHELL_LAN` empty to keep full Shell local.
+All sessions and logs remain shared when the app itself is on the LAN.
+For private operation, run only `make web` on loopback.
+
+Full Shell uses the account's real home, shell and network access. The
+selected model can read and modify files directly, including files outside
+configured projects. It runs non-interactively. It can use `sudo -n` where
+the existing Mac policy permits it. LocalCode never changes sudoers.
+Never enter a password or token in chat. macOS privacy protections, login
+keychain availability and interactive prompts can still affect commands.
+
+Full Shell uses a separate OpenCode configuration and stores conversations under
+`~/.local/share/local-agent/studio/full-shells/<session ID>/`. Previous
+sandboxed Shell turns stay visible in chat. Select **Shell** to start a
+fresh full-access conversation in that session. The old sandbox working
+directory remains at `~/.local/share/local-agent/studio/shells/<session ID>/work`.
+Deleting a chat leaves files on disk. **Code in repo** still runs inside its
+worktree sandbox. Plain chat cannot execute commands.
+
+#### Homebrew
+
+Use **Shell** for Homebrew commands and package updates. The dedicated
+Homebrew tool has been removed. Old command logs are still readable and
+`STUDIO_BREW` is ignored. Request a check with “Run `brew outdated --verbose`”
+or a preview with “Run `brew upgrade --dry-run opencode-v2`”. To install an
+update, ask “Upgrade OpenCode with Homebrew and verify the new version.”
+If more than one tap supplies a formula, `brew list --formula --full-name`
+identifies the installed source. Run Homebrew as the Mac user without sudo.
+
+LocalCode's Python server remains online during an OpenCode upgrade. The next
+Shell or coding turn starts a new OpenCode process. Separate OpenCode servers
+continue running their existing version until restarted. Wait for upgrades
+to finish before stopping a task or restarting LocalCode. Each turn has
+a 20-minute limit.
+
+For OpenCode version questions, LocalCode looks up the
 [latest stable release](https://github.com/anomalyco/opencode/releases/latest)
-from GitHub's public API and gives the release tag to the model. This request
-sends no prompt or GitHub credential. A version check does not install software.
-Deleting the chat leaves the shell folder on the Mac.
-
-### Homebrew
-
-**Every device on the served subnet can list installed packages and upgrade
-software on the Mac when this tool is enabled.** Enable it only where you
-trust every client. Set `STUDIO_BREW=1` in `~/.config/local-agent/local-agent.env`,
-[restart LocalCode](#access-and-maintenance) and reload the page. Set it to
-`0` to disable the tool. This setting works independently of `STUDIO_SHELL`.
-
-1. Tap **Homebrew** under the prompt in a new session or open **More tools**
-   (the sliders beside the prompt) and choose **Homebrew**.
-2. Choose an action or an installed package. The prompt shows the command
-   before you run it. To preview one upgrade, enter
-   `brew upgrade --dry-run opencode-v2`.
-3. Tap **Run brew**. Expand **Homebrew output** to see each command and its
-   exit status. You can leave the page and reopen the session during a job.
-
-![LocalCode on a phone with Upgrade OpenCode selected](localcode-homebrew.png)
-
-| Action | Command | Effect |
-|---|---|---|
-| Refresh Homebrew | `brew update` | Update Homebrew and its package information |
-| Check for updates | `brew outdated --verbose` | Show available package upgrades |
-| List installed versions | `brew list --versions` | Show installed versions, including retained ones |
-| Upgrade OpenCode | `brew upgrade opencode-v2` | Upgrade OpenCode and required dependencies |
-| Preview all upgrades | `brew upgrade --dry-run` | Show what Homebrew would upgrade |
-| Upgrade all packages | `brew upgrade` | Upgrade all eligible packages |
-
-LocalCode runs `brew update` before checking for outdated packages or
-upgrading, including previews. A short formula name uses the installed tap
-when more than one tap supplies it. The picker shows the active version
-when Homebrew reports one. Old versions can remain on disk until cleanup.
-
-You can also enter `brew --version`, `brew doctor`, `brew list` or
-`brew info <installed-package>`. **Shell** recognizes direct supported
-`brew` commands and requests such as “Update OpenCode on this Mac”. Plain
-chat does not run them. LocalCode passes validated arguments directly to
-`/opt/homebrew/bin/brew` as the service user. The tool does not accept
-shell operators, arbitrary installs, removals or `sudo`. Packages requiring
-interactive approval or admin privileges may need attention on the Mac.
-
-LocalCode's Python server runs Homebrew separately from the model. The
-model's sandbox cannot write Homebrew lock files. A package job waits for
-the current turn to finish and shares the same queue as coding and shell
-tasks. Only one Homebrew job can be pending or running. Jobs time out after
-one hour. The next LocalCode task starts a fresh OpenCode process using the
-updated executable. Restart any independently running OpenCode servers when
-you want them to use the new version.
+on GitHub and passes the tag to the model. That lookup sends no prompt or
+GitHub credential and makes no changes to the Mac.
 
 ### Code in repo
 
 **Anyone on the selected subnet can ask the agent to read project files,
 edit worktrees and run commands.** Only enable this on a trusted LAN with
 trusted repositories. Files, Git history and tool output can contain secrets.
-Keep both `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty for chat without repository access.
+Leave `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty to hide repository tools.
+Full Shell can still access repositories with the Mac user's credentials.
 
 1. On the Mac, install OpenCode v2 with `make opencode`. LocalCode uses
    [the bundled providers and rules](../config/opencode.json) and requires
@@ -366,8 +363,9 @@ divergent remote history can block a push. The local commit stays in the
 worktree. Select a new branch to publish it separately. GitHub workflow
 permissions and file limits still apply.
 
-Disabling GitHub stops new requests. Cached repositories, worktrees and
-prior transcripts stay on disk. Protect backups and keep any caches needed by
+Disabling the GitHub panel stops its API requests. Full Shell can still
+use the Mac's GitHub CLI. Cached repositories, worktrees and prior
+transcripts stay on disk. Protect backups and keep any caches needed by
 existing worktrees. The [GitHub CLI sign-in guide](https://cli.github.com/manual/gh_auth_login)
 describes how the CLI stores the login on the host.
 

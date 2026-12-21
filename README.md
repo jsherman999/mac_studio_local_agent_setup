@@ -65,7 +65,7 @@ flowchart LR
 | Qwen4 35B A3B | Night Elves routing, local review, research checks and vision or prose fallback, OpenCode titles | llama.cpp b13407, `127.0.0.1:18946` |
 | Inkling 2 Mini | Fast MCP requests and a limited trial for small edits with tests | erisinky Metal, `127.0.0.1:8766` |
 | SearXNG | Private metasearch with a JSON API | Podman, `127.0.0.1:8888` |
-| LocalCode web app | Chat, browser, coding, GitHub and Homebrew tools | Port 8780, `make web-lan` or `make web-boot` |
+| LocalCode web app | Chat, browser, coding, GitHub and Mac shell | Port 8780, `make web-lan` or `make web-boot` |
 | `local-agent` MCP server | 10 tools for local inference, search, files and coding | `mcp_server/local_agent_mcp.py` |
 | OpenCode | Local coding agent for MCP and LocalCode | MCP uses `~/.config/opencode/opencode.json`. LocalCode uses [the bundled configuration](config/opencode.json) |
 | Delegation policy | Tells Opus when to delegate and how to verify | `~/.claude/CLAUDE.md` (managed block) |
@@ -136,24 +136,24 @@ your Mac user. This uses sudo to install a LaunchDaemon that runs LocalCode unde
 your account at boot. The model and search services still start at login.
 For login-only startup use `make web-install`. For loopback only use `make web`.
 
-### Ask a model to run Mac commands
+### Run commands on the Mac
 
-After `make opencode`, set `STUDIO_SHELL=1` in
-`~/.config/local-agent/local-agent.env` and restart LocalCode. Select **Shell**
-beside the model picker, describe a check and tap **Run on Mac**. You can
-also select **Use Mac shell** under an existing chat reply to reuse the prompt.
-The [Mac shell guide](docs/STUDIO.md#mac-shell) explains what the model can
-inspect. No repository selection is needed.
+After `make opencode`, configure [Mac shell](docs/STUDIO.md#mac-shell) in
+`~/.config/local-agent/local-agent.env`. Set `STUDIO_SHELL=full` for the service
+account's home, files, network and existing sudo privileges. This starts on
+loopback only. To share full Shell, set `STUDIO_SHELL_LAN` to the exact private
+subnet printed by the LAN server. [Restart LocalCode](docs/STUDIO.md#access-and-maintenance)
+and reload the page.
 
-### Manage Homebrew packages
+**Every device on that subnet can run commands as the service user. If that
+user has passwordless sudo, every device there can run commands as root.**
+Leave the LAN setting empty for local access only. `STUDIO_SHELL=1` keeps
+the limited sandboxed shell. `STUDIO_SHELL=0` disables Shell.
 
-Set `STUDIO_BREW=1` in `~/.config/local-agent/local-agent.env` and
-[restart LocalCode](docs/STUDIO.md#access-and-maintenance). Reload the page.
-Tap **Homebrew** under a new prompt or open **More tools** (sliders) and
-choose **Homebrew**. Select **Upgrade OpenCode** or another installed package,
-check the command and tap **Run brew**. The Mac runs the command directly
-and saves the output in the session. See the [Homebrew guide](docs/STUDIO.md#homebrew)
-for previews, supported commands and limits.
+Select **Shell** beside the model picker. Check the account shown under
+**Full shell**, enter a request such as “Run `brew outdated`” and tap
+**Run on Mac**. Open **Commands and tool activity** for output and exit codes.
+Homebrew uses the same Shell as other commands.
 
 ### Edit and test a local repository
 
@@ -191,9 +191,8 @@ limits and retrying a failed push.
 tools, including reading private repositories, running commands, upgrading
 packages and pushing directly to `main` under your account.** HTTP is unencrypted.
 Only use a trusted private network. Leave both `STUDIO_REPOS` and
-`STUDIO_GITHUB_USER` empty to disable repository access.
-Use `STUDIO_SHELL=0` to disable standalone shell commands.
-Set `STUDIO_BREW=0` to disable Homebrew separately.
+`STUDIO_GITHUB_USER` empty to hide the repository tools. Full Shell can still
+read and modify repositories directly. Use `STUDIO_SHELL=0` to disable Shell.
 **Web** sends the prompt to search engines through SearXNG. **Run Jev** may
 incur hosted charges.
 
@@ -433,9 +432,8 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 ```
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
 studio/                         LocalCode web app, agent integrations and browser assets
-studio/workspace.py             session worktrees, OpenCode command logs and Git diffs
+studio/workspace.py             Mac shell, session worktrees, OpenCode command logs and Git diffs
 studio/github.py                account repository browser, commit review and branch pushes
-studio/homebrew.py              Homebrew package listing, checks and upgrades
 studio/worker.sb                macOS sandbox profile for repository tasks
 inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists

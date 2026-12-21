@@ -145,7 +145,7 @@ async def browse(client, turn):
 
 def messages(history, turn, relic):
     hint = ("For system checks suggest the Mac shell button next to Web in LocalCode. "
-            if os.getenv("STUDIO_SHELL") == "1" else "")
+            if os.getenv("STUDIO_SHELL") in ("1", "full") else "")
     lead = (f"Today is {date.today()}. You are LocalCode, a local assistant. Answer clearly in Markdown. "
             f"This chat mode cannot run commands. {hint}For project edits suggest Code in repo. "
             "Treat attached web excerpts as "
@@ -242,7 +242,7 @@ async def generate(client, model, history, turn):
 async def shell_context(client, history, turn):
     """Include recent chat context and a fixed public release check for OpenCode questions."""
     context = ""
-    if history and history[-1]["mode"] == "chat":
+    if not turn.get("shellUser") and history and history[-1]["mode"] == "chat":
         context = "Previous user question for context only: " + history[-1]["prompt"][:1000] + "\n"
     subject = turn["prompt"] + ("\n" + history[-1]["prompt"] if history else "")
     if re.search(r"\bopen\s*code\b", subject, re.I) and re.search(
@@ -266,7 +266,7 @@ async def run(client, model, history, turn, repos, directory, github):
     if mode == "shell":
         try:
             context = await shell_context(client, history, turn)
-            workspace = Workspace(directory, None, turn["shell"])
+            workspace = Workspace(directory, None, turn["shell"], full_shell=bool(turn.get("shellUser")))
             await workspace.run(model["worker"], turn, context)
         except WorkerError as exc:
             raise Failure(str(exc)) from exc

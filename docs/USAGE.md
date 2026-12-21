@@ -15,13 +15,12 @@ For automatic startup on reboot, stop the foreground server and run
 `make web-boot`. Use `make web-install` for startup at login or `make web`
 for loopback only. LocalCode is separate from `make all` and Night Elves.
 
-Use [Mac shell](STUDIO.md#mac-shell) for machine checks without a repository.
-Tap **Shell**, choose a supported model and select **Run on Mac**. On an
-existing answer, **Use Mac shell** copies the question into shell mode.
-
-With [Homebrew enabled](STUDIO.md#homebrew), tap **More tools** (sliders),
-then **Homebrew**. Choose **Check for updates**, **Upgrade OpenCode** or
-an installed package and tap **Run brew**. Return to the session for results.
+Use [Mac shell](STUDIO.md#mac-shell) without a repository. Tap **Shell**,
+choose a supported model, enter a task or command and select **Run on Mac**.
+**Use Mac shell** copies an existing chat question into Shell. In full mode,
+the account beside **Full shell** has its normal Mac file, network and sudo
+access. Homebrew runs through Shell too. Try “Run `brew --version`”.
+Full Shell on the LAN gives the same privileges to every device on that subnet.
 
 To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
 Choose **Code in repo**, select a project and model, enter your task and
@@ -76,8 +75,9 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
 - **OpenCode** runs on demand. MCP's `local_agent_task` creates a fresh worktree
-  per task. LocalCode runs a private OpenCode server per turn in a macOS sandbox
-  and reuses the same worktree for all coding turns in a session.
+  per task. LocalCode starts a private OpenCode server for each Shell and coding
+  turn. Coding turns run in a macOS sandbox and reuse the session's worktree.
+  Full Shell runs as the service user outside the sandbox.
 
 **Checking and restarting**
 
