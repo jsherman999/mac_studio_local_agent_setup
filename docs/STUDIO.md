@@ -423,8 +423,8 @@ describes how the CLI stores the login on the host.
   do not require authentication. HTTP is unencrypted. Avoid
   public Wi-Fi, port forwarding and public tunnels.
 - Set `STUDIO_TAILSCALE=1` (or pass `--tailscale`) to also serve this Mac's
-  Tailscale IPv4 address at `http://100.x.y.z:8780`. Use the numeric address,
-  not the MagicDNS name. Only peers with a Tailscale address are accepted, and
+  Tailscale IPv4 address at `http://100.x.y.z:8780` and its MagicDNS name,
+  such as `http://my-mac.tailnet-name.ts.net:8780`. Only peers with a Tailscale address are accepted, and
   the listener appears and disappears with Tailscale, so the boot service can
   start first. **Every device on the tailnet, including shared nodes your ACLs
   admit, can read and delete chats and use the enabled tools without signing

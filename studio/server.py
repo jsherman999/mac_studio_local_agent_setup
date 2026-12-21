@@ -12,6 +12,7 @@ import os
 import pwd
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -36,6 +37,7 @@ MD = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 MD.validateLink = agents.web_url
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 TAILNET_POLL = 15
+TAILNET_NAMES = web.AppKey("tailnet_names", set)
 
 
 def network():
@@ -63,6 +65,28 @@ def tailscale(output=None):
     return None
 
 
+def tailscale_names(output=None):
+    """This Mac's MagicDNS names, full and short. Empty when MagicDNS is off or the CLI is missing."""
+    if output is None:
+        cli = (shutil.which("tailscale") or next((p for p in (
+            "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale") if os.access(p, os.X_OK)), None))
+        if not cli:
+            return set()
+        try:
+            output = subprocess.check_output([cli, "status", "--json", "--peers=false"], text=True,
+                                             timeout=5, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return set()
+    try:
+        name = json.loads(output)["Self"]["DNSName"].rstrip(".").lower()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set()
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
+        return set()
+    return {name, name.split(".")[0]}
+
+
 def allowed_peer(addr, remote, subnet):
     """Loopback serves loopback, the Tailscale address serves the tailnet, the LAN address its subnet."""
     local, peer = ipaddress.ip_address(addr), ipaddress.ip_address(remote)
@@ -73,15 +97,23 @@ def allowed_peer(addr, remote, subnet):
     return subnet is not None and peer in subnet
 
 
+def allowed_hosts(addr, port, names=()):
+    """Host headers a listener answers to. Only the Tailscale listener answers to MagicDNS names."""
+    hosts = {f"{addr}:{port}"}
+    if addr == "127.0.0.1":
+        hosts.add(f"localhost:{port}")
+    elif ipaddress.ip_address(addr) in TAILNET:
+        hosts.update(f"{name}:{port}" for name in names)
+    return hosts
+
+
 def guard(subnet):
     @web.middleware
     async def check(request, handler):
         addr, port = request.transport.get_extra_info("sockname")[:2]
         valid_peer = allowed_peer(addr, request.remote, subnet)
         host = request.headers.get("Host", "").lower()
-        hosts = {f"{addr}:{port}"}
-        if addr == "127.0.0.1":
-            hosts.add(f"localhost:{port}")
+        hosts = allowed_hosts(addr, port, request.app[TAILNET_NAMES])
         if not valid_peer or host not in hosts or request.headers.get("Origin", "http://" + host) != "http://" + host:
             raise web.HTTPForbidden()
         try:
@@ -448,6 +480,7 @@ class LocalCode:
 def application(directory, subnet=None):
     studio = LocalCode(directory, subnet)
     app = web.Application(middlewares=[guard(subnet)], client_max_size=384 * 1024)
+    app[TAILNET_NAMES] = set()
     app.on_response_prepare.append(headers)
     app.on_startup.append(studio.start)
     app.on_cleanup.append(studio.close)
@@ -475,7 +508,7 @@ def application(directory, subnet=None):
     return app
 
 
-async def serve(app, hosts, port, tailnet=False, find=tailscale):
+async def serve(app, hosts, port, tailnet=False, find=tailscale, names=tailscale_names):
     """Serve the fixed addresses, and follow the Tailscale address as it comes and goes."""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -495,6 +528,7 @@ async def serve(app, hosts, port, tailnet=False, find=tailscale):
                     await site.stop()
                     print(f"Tailscale address {bound} is gone.", flush=True)
                 site = bound = None
+                app[TAILNET_NAMES].clear()
                 if addr:
                     site = web.TCPSite(runner, addr, port)
                     try:
@@ -504,6 +538,12 @@ async def serve(app, hosts, port, tailnet=False, find=tailscale):
                     except OSError:
                         await site.stop()
                         site = None
+            if bound and not app[TAILNET_NAMES]:
+                # MagicDNS can answer a little after the address appears, so retry until it does.
+                found = await asyncio.to_thread(names)
+                if found:
+                    app[TAILNET_NAMES].update(found)
+                    print(f"MagicDNS: http://{max(found, key=len)}:{port}/", flush=True)
             try:
                 await asyncio.wait_for(stop.wait(), TAILNET_POLL if tailnet else None)
             except TimeoutError:

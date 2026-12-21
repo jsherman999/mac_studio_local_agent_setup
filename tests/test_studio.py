@@ -462,6 +462,19 @@ exec sleep 30
                     "utun4: flags=8051<UP> mtu 1280\n\tinet 100.110.102.124 --> 100.110.102.124 netmask 0xffffffff\n")
         self.assertEqual(server.tailscale(ifconfig), "100.110.102.124")
         self.assertIsNone(server.tailscale(ifconfig.split("utun4")[0]))
+        status = json.dumps({"Self": {"DNSName": "Studio.tail1234.ts.net."}})
+        self.assertEqual(server.tailscale_names(status), {"studio.tail1234.ts.net", "studio"})
+        for bad in ("", "{}", json.dumps({"Self": {"DNSName": ""}}), json.dumps({"Self": {"DNSName": "a b.example."}})):
+            self.assertEqual(server.tailscale_names(bad), set())
+        # Only the Tailscale listener answers to the MagicDNS name.
+        names = {"studio.tail1234.ts.net", "studio"}
+        self.assertEqual(server.allowed_hosts("100.110.102.124", 8780, names),
+                         {"100.110.102.124:8780", "studio.tail1234.ts.net:8780", "studio:8780"})
+        self.assertEqual(server.allowed_hosts("192.168.8.5", 8780, names), {"192.168.8.5:8780"})
+        self.assertEqual(server.allowed_hosts("127.0.0.1", 8780, names), {"127.0.0.1:8780", "localhost:8780"})
+        self.web.app[server.TAILNET_NAMES].update(names)
+        named = {"Host": f"studio.tail1234.ts.net:{self.web.port}"}
+        self.assertEqual((await self.web.get("/api/config", headers=named)).status, 403)
         lan = ipaddress.ip_network("192.168.8.0/24")
         for addr, remote, subnet, ok in [
                 ("127.0.0.1", "127.0.0.1", None, True), ("127.0.0.1", "100.66.200.78", lan, False),
@@ -486,7 +499,7 @@ exec sleep 30
 
         with patch.object(server, "TAILNET_POLL", 0.2), contextlib.redirect_stdout(io.StringIO()) as out:
             task = asyncio.create_task(server.serve(
-                server.application(self.path.resolve()), [], port, True, lambda: next(seen, None)))
+                server.application(self.path.resolve()), [], port, True, lambda: next(seen, None), set))
             self.addAsyncCleanup(asyncio.gather, task, return_exceptions=True)
             self.addCleanup(task.cancel)
             await asyncio.sleep(0.1)
