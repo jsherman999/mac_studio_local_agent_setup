@@ -126,7 +126,8 @@ make web-lan    # foreground, loopback and the first private LAN interface
 ```
 
 Open the printed LAN URL on a device on the same subnet, or
-[localhost:8780](http://127.0.0.1:8780) on the Mac. Chat opens directly without
+[localhost:8780](http://127.0.0.1:8780) on the Mac. Set `STUDIO_TAILSCALE=1`
+to also serve the Mac's [Tailscale address](docs/STUDIO.md#access-and-maintenance). Chat opens directly without
 a sign-in or access key. Choose a local model and send a prompt. The sidebar
 keeps sessions across devices. Open **Browser**, **Sources** or **Code**
 for a side view.

@@ -422,6 +422,13 @@ describes how the CLI stores the login on the host.
   It checks the client address, Host and Origin when present. The UI and API
   do not require authentication. HTTP is unencrypted. Avoid
   public Wi-Fi, port forwarding and public tunnels.
+- Set `STUDIO_TAILSCALE=1` (or pass `--tailscale`) to also serve this Mac's
+  Tailscale IPv4 address at `http://100.x.y.z:8780`. Use the numeric address,
+  not the MagicDNS name. Only peers with a Tailscale address are accepted, and
+  the listener appears and disappears with Tailscale, so the boot service can
+  start first. **Every device on the tailnet, including shared nodes your ACLs
+  admit, can read and delete chats and use the enabled tools without signing
+  in.** Full access is never offered to Tailscale peers.
 - The Mac stores plaintext chats in
   `~/.local/share/local-agent/studio/sessions.sqlite3`. The database contains
   prompts, responses, source excerpts, command logs and diff previews. Protect

@@ -6,12 +6,14 @@
 """Exercise the web harness with an isolated database and mock local services."""
 import asyncio
 import contextlib
+import io
 import ipaddress
 import json
 import logging
 import os
 import pwd
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -453,6 +455,49 @@ exec sleep 30
             self.assertNotIn(old, script)
         self.assertNotIn("brew", await (await self.web.get("/api/config")).json())
 
+    async def test_tailscale_listener(self):
+        ifconfig = ("lo0: flags=8049<UP> mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n"
+                    "en1: flags=8863<UP> mtu 1500\n\tinet 100.70.0.9 netmask 0xffffff00 broadcast 100.70.0.255\n"
+                    "utun2: flags=8051<UP> mtu 1380\n\tinet 10.9.0.2 --> 10.9.0.2 netmask 0xffffffff\n"
+                    "utun4: flags=8051<UP> mtu 1280\n\tinet 100.110.102.124 --> 100.110.102.124 netmask 0xffffffff\n")
+        self.assertEqual(server.tailscale(ifconfig), "100.110.102.124")
+        self.assertIsNone(server.tailscale(ifconfig.split("utun4")[0]))
+        lan = ipaddress.ip_network("192.168.8.0/24")
+        for addr, remote, subnet, ok in [
+                ("127.0.0.1", "127.0.0.1", None, True), ("127.0.0.1", "100.66.200.78", lan, False),
+                ("192.168.8.5", "192.168.8.2", lan, True), ("192.168.8.5", "100.66.200.78", lan, False),
+                ("192.168.8.5", "192.168.8.2", None, False),
+                ("100.110.102.124", "100.66.200.78", lan, True), ("100.110.102.124", "100.66.200.78", None, True),
+                ("100.110.102.124", "192.168.8.2", lan, False), ("100.110.102.124", "8.8.8.8", lan, False)]:
+            self.assertEqual(server.allowed_peer(addr, remote, subnet), ok, (addr, remote))
+        # The listener follows the address: absent at boot, present after login, then gone again.
+        seen = iter([None, "127.0.0.1", "127.0.0.1", None])
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+
+        async def reachable():
+            try:
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
+            except OSError:
+                return False
+            writer.close()
+            return True
+
+        with patch.object(server, "TAILNET_POLL", 0.2), contextlib.redirect_stdout(io.StringIO()) as out:
+            task = asyncio.create_task(server.serve(
+                server.application(self.path.resolve()), [], port, True, lambda: next(seen, None)))
+            self.addAsyncCleanup(asyncio.gather, task, return_exceptions=True)
+            self.addCleanup(task.cancel)
+            await asyncio.sleep(0.1)
+            self.assertFalse(await reachable())
+            await asyncio.sleep(0.3)
+            self.assertTrue(await reachable())
+            await asyncio.sleep(0.6)
+            self.assertFalse(await reachable())
+        self.assertIn(f"http://127.0.0.1:{port}/", out.getvalue())
+        self.assertIn("is gone", out.getvalue())
+
     async def test_full_shell_access(self):
         # Use a test identity so these checks can also run in a root-owned CI container.
         user = pwd.getpwuid(os.geteuid())
@@ -463,6 +508,12 @@ exec sleep 30
             self.addCleanup(server_state.db.close)
             peer = type("Peer", (), {"remote": "192.168.8.2"})()
             self.assertFalse(server_state.shell_enabled(peer))
+            trusted = server.LocalCode(self.path.resolve(), ipaddress.ip_network("192.168.9.0/24"))
+            self.addCleanup(trusted.db.close)
+            peer.remote = "192.168.9.2"
+            self.assertTrue(trusted.shell_enabled(peer))
+            peer.remote = "100.66.200.78"
+            self.assertFalse(trusted.shell_enabled(peer))
             peer.remote = "127.0.0.1"
             self.assertTrue(server_state.shell_enabled(peer))
             with patch.object(os, "geteuid", return_value=0):

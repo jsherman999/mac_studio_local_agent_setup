@@ -12,6 +12,7 @@ import os
 import pwd
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -33,10 +34,12 @@ STATIC = Path(__file__).parent / "static"
 STATE = Path.home() / ".local/share/local-agent/studio"
 MD = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 MD.validateLink = agents.web_url
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+TAILNET_POLL = 15
 
 
 def network():
-    """Bind to one private Ethernet/Wi-Fi address, never a wildcard or tunnel."""
+    """Bind to one private Ethernet/Wi-Fi address, never a wildcard."""
     output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
     private = [ipaddress.ip_network(n) for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12")]
     for block in re.split(r"(?m)^(?=\w+: flags=)", output):
@@ -48,12 +51,33 @@ def network():
     raise SystemExit("No private LAN address on an en interface. Try make web.")
 
 
+def tailscale(output=None):
+    """This Mac's Tailscale IPv4 address, or None while Tailscale is down."""
+    if output is None:
+        output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
+    for block in re.split(r"(?m)^(?=\w+: flags=)", output):
+        if re.match(r"utun\d+: flags=", block):
+            for addr in re.findall(r"inet ([0-9.]+) ", block):
+                if ipaddress.ip_address(addr) in TAILNET:
+                    return addr
+    return None
+
+
+def allowed_peer(addr, remote, subnet):
+    """Loopback serves loopback, the Tailscale address serves the tailnet, the LAN address its subnet."""
+    local, peer = ipaddress.ip_address(addr), ipaddress.ip_address(remote)
+    if local.is_loopback:
+        return peer.is_loopback
+    if local in TAILNET:
+        return peer in TAILNET
+    return subnet is not None and peer in subnet
+
+
 def guard(subnet):
     @web.middleware
     async def check(request, handler):
         addr, port = request.transport.get_extra_info("sockname")[:2]
-        peer = ipaddress.ip_address(request.remote)
-        valid_peer = peer.is_loopback if addr == "127.0.0.1" else subnet and peer in subnet
+        valid_peer = allowed_peer(addr, request.remote, subnet)
         host = request.headers.get("Host", "").lower()
         hosts = {f"{addr}:{port}"}
         if addr == "127.0.0.1":
@@ -113,7 +137,7 @@ class LocalCode:
         # Existing STUDIO_SHELL=1 installations stay sandboxed on upgrade.
         self.shell = os.getenv("STUDIO_SHELL", "0")
         self.shell_user = pwd.getpwuid(os.geteuid()).pw_name if self.shell == "full" else ""
-        self.shell_lan = subnet is not None and str(subnet) == os.getenv("STUDIO_SHELL_LAN")
+        self.shell_lan = subnet if subnet is not None and str(subnet) == os.getenv("STUDIO_SHELL_LAN") else None
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
         agents.local(agents.CFG.searxng_url)
@@ -136,10 +160,11 @@ class LocalCode:
         self.db.close()
 
     def shell_enabled(self, request):
-        # If the Mac joins another subnet, keep full Shell on loopback only.
+        # If the Mac joins another subnet, keep full Shell on loopback only. Tailscale peers never get it.
+        peer = ipaddress.ip_address(request.remote)
         return self.shell == "1" or (
             self.shell == "full" and os.geteuid() != 0 and
-            (self.shell_lan or ipaddress.ip_address(request.remote).is_loopback)
+            (peer.is_loopback or (self.shell_lan is not None and peer in self.shell_lan))
         )
 
     def helper(self):
@@ -450,9 +475,47 @@ def application(directory, subnet=None):
     return app
 
 
+async def serve(app, hosts, port, tailnet=False, find=tailscale):
+    """Serve the fixed addresses, and follow the Tailscale address as it comes and goes."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    runner = web.AppRunner(app, access_log=None, handler_cancellation=True, shutdown_timeout=3)
+    await runner.setup()
+    try:
+        for host in hosts:
+            await web.TCPSite(runner, host, port).start()
+        site = bound = None
+        while not stop.is_set():
+            # The boot service starts before Tailscale, so keep looking for its address.
+            addr = await asyncio.to_thread(find) if tailnet else None
+            if addr != bound:
+                if site:
+                    await site.stop()
+                    print(f"Tailscale address {bound} is gone.", flush=True)
+                site = bound = None
+                if addr:
+                    site = web.TCPSite(runner, addr, port)
+                    try:
+                        await site.start()
+                        bound = addr
+                        print(f"Tailscale devices can open http://{addr}:{port}/ without sign-in.", flush=True)
+                    except OSError:
+                        await site.stop()
+                        site = None
+            try:
+                await asyncio.wait_for(stop.wait(), TAILNET_POLL if tailnet else None)
+            except TimeoutError:
+                pass
+    finally:
+        await runner.cleanup()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lan", action="store_true", help="Also serve the first private en subnet")
+    parser.add_argument("--tailscale", action="store_true", help="Also serve this Mac's Tailscale address")
     parser.add_argument("--port", type=int, default=8780)
     args = parser.parse_args()
     os.umask(0o077)
@@ -461,5 +524,6 @@ if __name__ == "__main__":
     hosts = ["127.0.0.1"] + ([lan] if lan else [])
     if lan:
         print(f"Devices on {subnet} share all sessions and enabled tools without sign-in.", flush=True)
-    web.run_app(application(STATE, subnet), host=hosts, port=args.port, access_log=None,
-                handler_cancellation=True, shutdown_timeout=3)
+        print(f"Open http://{lan}:{args.port}/ on the LAN.", flush=True)
+    tailnet = args.tailscale or os.getenv("STUDIO_TAILSCALE") == "1"
+    asyncio.run(serve(application(STATE, subnet), hosts, args.port, tailnet))
