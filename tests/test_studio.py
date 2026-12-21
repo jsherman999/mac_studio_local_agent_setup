@@ -37,7 +37,6 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
-        self.headers = {"Authorization": "Bearer " + server.access_key(self.path)}
         self.model = "mistral-5-nano"
         self.calls = []
         self.ledger = self.enterContext(patch.object(agents.agent, "_ledger"))
@@ -76,28 +75,33 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
     async def send(self, prompt="Hello", status=202, **fields):
         req = dict(model=self.model, prompt=prompt)
         req.update(fields)
-        response = await self.web.post("/api/turn", json=req, headers=self.headers)
+        response = await self.web.post("/api/turn", json=req)
         self.assertEqual(response.status, status, await response.text())
         if status == 202:
             return "/api/sessions/" + (await response.json())["id"]
 
     async def completed(self, url):
-        response = await self.web.get(url + "/stream", headers=self.headers)
+        response = await self.web.get(url + "/stream")
         self.assertIn('"done":true', await asyncio.wait_for(response.text(), 5))
-        detail = await (await self.web.get(url, headers=self.headers)).json()
+        detail = await (await self.web.get(url)).json()
         self.assertFalse(detail["running"])
         return detail["turns"][-1]
 
     async def test_boundary(self):
-        self.assertEqual((await self.web.get("/api/config")).status, 401)
+        home = await self.web.get("/")
+        self.assertEqual(home.status, 200)
+        self.assertNotIn('type="password"', await home.text())
+        self.assertFalse((self.path / "access-key").exists())
         for header in [{"Host": "outside.example"}, {"Origin": "null"}, {"Origin": "https://example.org"}]:
-            r = await self.web.get("/api/config", headers=self.headers | header)
+            r = await self.web.get("/api/config", headers=header)
             self.assertEqual(r.status, 403)
-        r = await self.web.get("/api/config", headers=self.headers)
+        r = await self.web.get("/api/config")
+        self.assertEqual(r.status, 200)
         self.assertIn("frame-ancestors 'none'", r.headers["Content-Security-Policy"])
         self.assertNotIn("fake-key", await r.text())
         self.assertNotIn("127.0.0.1", await r.text())
         self.assertEqual((await self.web.get("/access-key")).status, 404)
+        self.assertEqual((await self.web.get("/api/sessions")).status, 200)
         await self.send(model="external/model", status=400)
         await self.send(prompt=[], status=400)
         await self.send(mode="agent", repo="/tmp", status=403)
@@ -121,18 +125,18 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1].url.port, 18946)
         history = json.loads(self.calls[-1].content)["messages"]
         self.assertEqual(history[-2], {"role": "assistant", "content": t["answer"]})
-        await self.web.patch(url, json={"title": "Saved"}, headers=self.headers)
-        listing = await (await self.web.get("/api/sessions", headers=self.headers)).json()
+        await self.web.patch(url, json={"title": "Saved"})
+        listing = await (await self.web.get("/api/sessions")).json()
         self.assertEqual(listing[0]["title"], "Saved")
-        await self.web.delete(url, headers=self.headers)
-        self.assertEqual((await self.web.get(url, headers=self.headers)).status, 404)
+        await self.web.delete(url)
+        self.assertEqual((await self.web.get(url)).status, 404)
 
     async def test_stop_and_busy(self):
         url = await self.send("long")
         await asyncio.wait_for(self.waiting.wait(), 2)
         await self.send(id=url.split("/")[-1], status=409)
-        self.assertEqual((await self.web.delete(url, headers=self.headers)).status, 409)
-        await self.web.post(url + "/stop", headers=self.headers)
+        self.assertEqual((await self.web.delete(url)).status, 409)
+        await self.web.post(url + "/stop")
         self.assertEqual((await self.completed(url))["error"], "Stopped")
         error = await self.completed(await self.send("offline"))
         self.assertIn("503", error["error"])
@@ -156,7 +160,7 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
 
     async def test_jev_stop(self):
         url = await self.send("Read", mode="jev", url="https://example.org")
-        await self.web.post(url + "/stop", headers=self.headers)
+        await self.web.post(url + "/stop")
         self.assertEqual((await self.completed(url))["error"], "Stopped")
         self.assertEqual(self.calls[-1].url.path, "/v1/jobs/job-1/cancel")
 

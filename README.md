@@ -118,24 +118,25 @@ make test verify-local
 
 ## Chat from a browser
 
-After installing the model services, run these commands in the checkout.
+After installing the model services, run this command in the checkout.
 
 ```bash
-make web-key    # print the private access key on the Mac
 make web-lan    # foreground, loopback and the first private LAN interface
 ```
 
 Open the printed LAN URL on a device on the same subnet, or
-[localhost:8780](http://127.0.0.1:8780) on the Mac. Enter the key, choose a
-local model and send a prompt. The sidebar keeps sessions across devices.
+[localhost:8780](http://127.0.0.1:8780) on the Mac. Chat opens directly without
+a sign-in or access key. Choose a local model and send a prompt. The sidebar
+keeps sessions across devices.
 Open **Browser**, **Sources** or **Code** for a side view.
 
 Use `make web` for loopback only. For LAN access at login, stop the foreground
 server and run `make web-install`. These targets are optional. See the
 [Studio guide](docs/STUDIO.md) for setup, Jev, search, OpenCode and access controls.
 
-Use a trusted private network. HTTP traffic is unencrypted. The shared key
-grants access to all chats and enabled tools. **Web** sends the prompt to search
+**Every device on the selected subnet can read and delete chats and use enabled
+tools.** Use a trusted private network. HTTP traffic is unencrypted.
+**Web** sends the prompt to search
 engines through SearXNG. **Run Jev** may incur hosted charges. OpenCode command
 execution requires a separate list of approved repositories.
 
@@ -324,7 +325,8 @@ These four controls set the policy, from soft to hard:
 - **File access is allow-listed** (`LOCAL_AGENT_ALLOWED_ROOTS`). Paths outside it are refused
   with a clear error, and binary files are skipped.
 - **The model services bind to localhost.** Use SSH forwarding for remote API access.
-  The optional web app has its own authenticated LAN listener. Never forward it to the public internet.
+  The optional web app accepts requests without authentication on the selected
+  LAN subnet. Never forward it to the public internet.
 - **`local_agent_task` runs a real agent that can execute commands.** It always works in a new
   worktree and branch, OpenCode's permission config denies pushes and sudo, and you review the
   diff before merging. For untrusted repos, run it inside a container or VM instead.
@@ -384,7 +386,7 @@ tools/local-tool                call any MCP tool from the shell (no Claude need
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
 tools/model-trials/             speed, quality and multi-step agent benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
-docs/STUDIO.md                  LAN setup, tools, access key and session storage
+docs/STUDIO.md                  LAN setup, tools, network access and session storage
 tests/test_studio.py            isolated web app tests with mocked services
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)

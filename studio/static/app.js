@@ -54,7 +54,7 @@ function button(text, name, action, compact = false) {
   return el;
 }
 
-let key = sessionStorage.getItem("studio-key") || localStorage.getItem("studio-key"), config, sessions = [], mode = "chat";
+let config, sessions = [], mode = "chat";
 let current = {id: "", turns: []}, controller, pending = false, timer, view;
 const mobile = matchMedia("(max-width: 1000px)");
 const drafts = new Map();
@@ -66,45 +66,33 @@ function toast(message) {
   $("toast").hidden = false;
   timer = setTimeout(() => $("toast").hidden = true, 4200);
 }
-function lock() {
-  controller?.abort();
-  sessionStorage.removeItem("studio-key");
-  localStorage.removeItem("studio-key");
-  location.reload();
-}
+// Clear credentials saved by older versions of Studio.
+sessionStorage.removeItem("studio-key");
+localStorage.removeItem("studio-key");
 async function api(path, method = "GET", data, signal) {
   const res = await fetch("/api/" + path, {
-    method, signal, headers: {Authorization: "Bearer " + key, "Content-Type": "application/json"},
+    method, signal, headers: {"Content-Type": "application/json"},
     body: data && JSON.stringify(data)
   });
-  if (res.status === 401 && !$("app").hidden) lock();
   if (!res.ok) throw Error((await res.text()).slice(0, 240));
   return path.endsWith("/stream") ? res.body : res.json();
 }
 async function connect() {
   try {
     config = await api("config");
-    sessionStorage.setItem("studio-key", key);
-    if ($("remember").checked) localStorage.setItem("studio-key", key);
-    $("key").value = "";
-    $("login").hidden = true;
-    $("app").hidden = false;
     $("agent").hidden = !config.repos.length;
     $("jev").hidden = $("browseJev").hidden = !config.jev;
     for (const repo of config.repos) $("repo").add(new Option(repo));
     await refresh();
+    $("startup").hidden = true;
+    $("app").hidden = false;
     const id = sessionStorage.session;
     openSession(sessions.some(s => s.id === id) ? id : "");
   } catch (e) {
-    $("loginError").textContent = e.message;
-    if (!$("app").hidden) toast(e.message);
+    $("startup").replaceChildren(node("p", "Could not connect to Studio. " + e.message),
+      button("Try again", "reload", () => location.reload()));
   }
 }
-$("connect").onsubmit = e => {
-  e.preventDefault();
-  key = $("key").value.trim();
-  connect();
-};
 
 async function refresh() {
   sessions = await api("sessions");
@@ -157,10 +145,10 @@ function modal(title, ...items) {
 const dismiss = () => $("dialog").close();
 $("dismiss").onclick = dismiss;
 $("settings").onclick = () => modal("Studio settings",
-  node("p", config.models.length + " local models · Sessions are shared across devices that have your access key."),
+  node("p", config.models.length + " local models · All connected devices share sessions and enabled tools."),
   button("Switch to " + (localStorage.theme === "dark" ? "light" : "dark") + " theme", "settings", () => {
     localStorage.theme = localStorage.theme === "dark" ? "light" : "dark"; setTheme(); dismiss();
-  }), button("Disconnect and forget key", "server", lock));
+  }));
 $("edit").onclick = () => {
   const title = node("input");
   title.value = current.title;
@@ -499,4 +487,4 @@ $("browseJev").onclick = () => {
   panel();
   setMode("jev");
 };
-if (key) connect();
+connect();

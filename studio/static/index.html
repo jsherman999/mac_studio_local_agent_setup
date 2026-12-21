@@ -9,17 +9,7 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <main id="login">
-    <form id="connect">
-      <img class="illustration" src="/studio.svg" alt="">
-      <h1>Connect to Studio</h1>
-      <p>Run <code>make web-key</code> in the setup repo on your Mac Studio, then paste the access key here.</p>
-      <input type="password" id="key" aria-label="Access key" placeholder="Studio access key" autocomplete="current-password" required>
-      <label id="rememberLabel"><input type="checkbox" id="remember"> Remember this device</label>
-      <button class="primary">Connect <i data-icon="right"></i></button>
-      <small role="alert" id="loginError"></small>
-    </form>
-  </main>
+  <div id="startup" role="status">Connecting to Studio…</div>
   <div id="app" hidden>
     <button id="shade" aria-label="Dismiss sidebar"></button>
     <aside id="sidebar">

@@ -36,18 +36,12 @@ pre, code { font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace }
 pre { background: var(--side); white-space: pre; padding: 16px; overflow: auto; border-radius: 12px; border: 1px solid var(--line) }
 code { padding: 2px 5px; border-radius: 5px; background: var(--side) }
 pre code { padding: 0; background: none }
-#login, #app { height: 100vh; height: 100dvh; display: flex; overflow: hidden }
-#login { align-items: center; justify-content: center; text-align: center; overflow: auto; padding: 22px }
-#connect { width: min(100%, 360px); margin: auto; padding-bottom: 6vh }
+#app { height: 100vh; height: 100dvh; display: flex; overflow: hidden }
+#startup { display: grid; min-height: 100dvh; place-content: center; text-align: center; color: var(--dim); padding: 22px }
 .illustration { width: min(100%, 350px); display: block; margin: auto auto 14px }
-#connect p { color: var(--dim); margin: 15px auto 24px; text-wrap: pretty }
-#connect input, #connect button { font-size: 16px; padding: 12px 16px }
-#connect button { width: 100%; margin: 12px 0; justify-content: center }
-#rememberLabel { font-size: 13px; margin: 14px 0 2px; color: var(--dim) }
-#remember { width: auto; margin: 0; accent-color: var(--blue) }
 #run { font-size: 12px; padding: 6px 10px; margin-left: auto }
 #run:not([hidden]) + #reset { margin-left: 0 }
-#loginError, .error { color: var(--red) }
+.error { color: var(--red) }
 #sidebar, #work, #chat, #panel, #browser { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
 #sidebar { width: var(--nav); flex: none; background: var(--side); border-right: 1px solid var(--line); padding: 0 15px }
 .brand { padding: 0 3px; height: 72px; font-size: 20px; font-weight: 650; letter-spacing: -.7px }
@@ -183,7 +177,7 @@ dialog .row { margin-bottom: 12px; padding-left: 8px; font-size: 16px }
   #toast { width: max-content; max-width: 90vw }
 }
 @media (max-height: 600px) {
-  #welcome .illustration, #connect .illustration { display: none }
+  #welcome .illustration { display: none }
   #chat.empty { padding: 14px 0 }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }

@@ -4,7 +4,7 @@
 # make prep can install Homebrew before the calling shell has loaded .zprofile.
 export PATH := $(HOME)/.local/bin:/opt/homebrew/bin:$(PATH)
 .NOTPARALLEL:
-.PHONY: all prep models search opencode claude verify verify-local test poc inkling web web-lan web-install web-key
+.PHONY: all prep models search opencode claude verify verify-local test poc inkling web web-lan web-install
 all: prep models search opencode claude verify
 prep:     ; ./scripts/00-macos-prep.sh
 models:   ; ./scripts/10-models.sh
@@ -16,7 +16,6 @@ verify-local: ; ./scripts/50-verify.sh --local
 inkling:  ; ./scripts/15-inkling.sh
 web:      ; uv run --script studio/server.py
 web-lan:  ; uv run --script studio/server.py --lan
-web-key:  ; @uv run --quiet --script studio/server.py --key
 web-install:
 	uv run --quiet --script studio/server.py --help >/dev/null
 	bash -c 'source scripts/lib.sh && need_macos && install_agent com.local-agent.studio'

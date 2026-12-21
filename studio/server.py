@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["aiohttp>=3.11,<4", "httpx>=0.27", "mcp>=2.3,<3", "markdown-it-py>=3,<5"]
 # ///
-"""Single-user LAN chat server. Sessions outlive browser tabs."""
+"""Shared LAN chat server. Sessions outlive browser tabs."""
 import argparse
 import asyncio
 import ipaddress
@@ -30,17 +30,6 @@ MD = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 MD.validateLink = agents.web_url
 
 
-def access_key(directory):
-    path = directory / "access-key"
-    if not path.exists():
-        with path.open("x") as f:
-            f.write(secrets.token_urlsafe(18) + "\n")
-    key = path.read_text().strip()
-    if len(key) < 20 or not key.isascii():
-        raise ValueError(f"Invalid Studio access key at {path}.")
-    return key
-
-
 def network():
     """Bind to one private Ethernet/Wi-Fi address, never a wildcard or tunnel."""
     output = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True)
@@ -54,7 +43,7 @@ def network():
     raise SystemExit("No private LAN address on an en interface. Try make web.")
 
 
-def guard(key, subnet):
+def guard(subnet):
     @web.middleware
     async def check(request, handler):
         addr, port = request.transport.get_extra_info("sockname")[:2]
@@ -66,10 +55,6 @@ def guard(key, subnet):
             hosts.add(f"localhost:{port}")
         if not valid_peer or host not in hosts or request.headers.get("Origin", "http://" + host) != "http://" + host:
             raise web.HTTPForbidden()
-        if request.path.startswith("/api/"):
-            auth = request.headers.get("Authorization", "").encode()
-            if not secrets.compare_digest(auth, f"Bearer {key}".encode()):
-                raise web.HTTPUnauthorized(text="Enter the Studio access key.")
         return await handler(request)
     return check
 
@@ -265,7 +250,7 @@ class Studio:
 
 def application(directory, subnet=None):
     studio = Studio(directory)
-    app = web.Application(middlewares=[guard(access_key(directory), subnet)], client_max_size=384 * 1024)
+    app = web.Application(middlewares=[guard(subnet)], client_max_size=384 * 1024)
     app.on_response_prepare.append(headers)
     app.on_startup.append(studio.start)
     app.on_cleanup.append(studio.close)
@@ -292,15 +277,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lan", action="store_true", help="Also serve the first private en subnet")
     parser.add_argument("--port", type=int, default=8780)
-    parser.add_argument("--key", action="store_true", help="Print the private access key and exit")
     args = parser.parse_args()
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if args.key:
-        print(access_key(STATE))
-        sys.exit()
     lan, subnet = network() if args.lan else (None, None)
     hosts = ["127.0.0.1"] + ([lan] if lan else [])
-    print("Run make web-key on the Studio for the access key.", flush=True)
+    if lan:
+        print(f"Devices on {subnet} share all sessions and enabled tools without sign-in.", flush=True)
     web.run_app(application(STATE, subnet), host=hosts, port=args.port, access_log=None,
                 handler_cancellation=True, shutdown_timeout=3)

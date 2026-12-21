@@ -5,8 +5,9 @@ What runs on the Studio after `make all` and how to use the local models through
 
 ## From a phone or browser
 
-Run `make web-key` in the checkout, then `make web-lan`. Open the printed LAN
-address, enter your key, and choose the model under the prompt. **Web** searches
+Run `make web-lan` in the checkout. Open the printed LAN address and choose
+the model under the prompt. No key is required. All devices on the selected
+subnet share the same chats and enabled tools. **Web** searches
 with SearXNG for one turn. **Use Jev** opens a form for a separate browser job.
 Review the disclosure before running it. Chat alone uses local inference.
 

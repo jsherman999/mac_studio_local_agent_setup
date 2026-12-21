@@ -1,7 +1,7 @@
 # Studio on a trusted LAN
 
-Studio is a single-user chat app for the local model stack. Open the same session
-on a phone and computer using the Studio access key. It has its own history and
+Studio is a shared chat app for the local model stack. Open the same session
+on a phone and computer without signing in. It has its own history and
 doesn't import Claude, Codex, OpenCode or Night Elves conversations.
 
 ![A local answer and its Python code open side by side](studio-code.png)
@@ -14,7 +14,6 @@ build, account or hosted chat key is required. Run commands from the checkout.
 
 | Command | Result |
 |---|---|
-| `make web-key` | Create the key on first use and print it in the terminal |
 | `make web` | Foreground on [127.0.0.1:8780](http://127.0.0.1:8780) |
 | `make web-lan` | Foreground on loopback and one private LAN address |
 | `make web-install` | Start the LAN LaunchAgent now and at user login |
@@ -32,10 +31,14 @@ tail -n 10 ~/Library/Logs/local-agent-mcp/studio.log
 
 On the same Wi-Fi or Ethernet subnet, open `http://<Mac LAN IPv4>:8780` in
 Safari or another browser. Use the numeric address shown by the server.
-Enter the output of `make web-key`. The tab remembers it across reloads.
-**Remember this device** also saves it in that browser's local storage. Use
-this only on a private device. The gear menu can forget the key and switch
-between light and dark themes.
+The chat window opens directly. The gear menu switches between light and
+dark themes. Use the LAN listener only on a network you trust. Anyone on
+that subnet can read, rename or delete any session and use the enabled tools.
+
+**Upgrading from a version that required a key?** Restart the service after
+updating the checkout, then reload open browser tabs. Studio ignores the
+old key file and clears the saved key in the browser. Existing chats stay
+in place. The Studio API also accepts requests without an access key.
 
 ## Use a session
 
@@ -132,25 +135,24 @@ and branch. Include test instructions in the prompt. The result shows the
 worktree path, status, diff summary and agent output. Review the actual changes
 on the Mac. Deleting a chat does not remove worktrees or Jev jobs.
 
-**Anyone with the key can run these tasks when enabled.** A worktree isolates
+**Any device on the selected subnet can run these tasks when enabled.** A worktree isolates
 edits but doesn't confine programs or file access. OpenCode runs with your
 Mac account's privileges. Keep `STUDIO_REPOS` empty to disable it.
 
 ## Access and maintenance
 
 - The LAN listener uses the first private IPv4 subnet on a macOS `en` interface.
-  It checks the client address, Host, Origin when present and a bearer key for
-  all API calls. Keep it on a trusted private LAN. HTTP is unencrypted. Avoid
+  It checks the client address, Host and Origin when present. The UI and API
+  do not require authentication. HTTP is unencrypted. Avoid
   public Wi-Fi, port forwarding and public tunnels.
-- All connected devices share the same access. The Mac stores the private
-  `access-key` and plaintext `sessions.sqlite3` under
-  `~/.local/share/local-agent/studio/`. The database contains prompts,
-  responses and source excerpts. Protect backups. Rotate a compromised key
-  by moving `access-key` out of this directory and restarting Studio, then
-  run `make web-key` and reconnect devices.
+- The Mac stores plaintext chats in
+  `~/.local/share/local-agent/studio/sessions.sqlite3`. The database contains
+  prompts, responses and source excerpts. Protect backups. For access only
+  on the Mac, stop the LAN service and use `make web`.
 - If the address changes, restart the service. If a phone cannot connect,
   check the subnet, Wi-Fi client isolation and the Mac firewall. The page
-  should load without a key and `/api/config` should return HTTP 401 without one.
+  should open directly and `curl -fsS http://127.0.0.1:8780/api/config`
+  should return the model list without credentials.
 
 ```bash
 # Restart after config or address changes
