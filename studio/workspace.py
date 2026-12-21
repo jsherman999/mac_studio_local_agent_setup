@@ -19,7 +19,9 @@ CONFIG = PROFILE.parents[1] / "config/opencode.json"
 SANDBOX = "/usr/bin/sandbox-exec"
 GIT = ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 HOST_INSTRUCTIONS = (
-    "You are LocalCode's Mac shell assistant. Run the user's commands with the shell tool on this Mac. "
+    "You are LocalCode, the user's local assistant. Answer conversational questions directly. "
+    "Use your real shell, file and network tools for questions about this Mac or LAN and tasks needing action. "
+    "Do the requested work yourself, verify results and distinguish actual output from guesses. "
     "You have the service account's real home, filesystem, network and normal macOS permissions. "
     "Run requested commands yourself. For administrative tasks use sudo -n when needed. "
     "Never ask for a password in chat. Do not print credentials. Report failures accurately. "
@@ -118,30 +120,35 @@ class Workspace:
         self.sid = sid
         self.repo = Path(repo) if repo is not None else None
         self.full_shell = full_shell
+        self.branch = "studio/" + sid[:12]
+        self.base = directory / ("worktrees" if self.repo else "shells") / sid
+        self.work = self.base / ("checkout" if self.repo else "work")
         if full_shell:
-            if self.repo is not None or os.geteuid() == 0:
-                raise WorkerError("Full shell requires a non-root account and no repository.")
+            if os.geteuid() == 0:
+                raise WorkerError("LocalCode needs a non-root service account.")
             # Never load a sandboxed job's state as a privileged agent. Keep the
             # OpenCode database separate from both the desktop CLI and other chats.
             user = pwd.getpwuid(os.geteuid())
-            self.base = directory / "full-shells" / sid
-            self.home = self.work = Path(user.pw_dir)
+            self.home = Path(user.pw_dir)
+            if not self.repo:
+                self.base = directory / "full-shells" / sid
+                self.work = self.home
+            # OpenCode remembers the working directory. Keep project and home
+            # conversations separate even when they share a LocalCode session.
+            self.state = self.base / "host" if self.repo else self.base
             config = json.loads(CONFIG.read_text())
             config["permissions"] = [{"action": "*", "resource": "*", "effect": "allow"}]
             self.env = {
-                "HOME": user.pw_dir, "PWD": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name,
+                "HOME": user.pw_dir, "PWD": str(self.work), "USER": user.pw_name, "LOGNAME": user.pw_name,
                 "SHELL": user.pw_shell or "/bin/zsh", "LANG": "en_US.UTF-8", "TERM": "dumb",
                 "PATH": f"{self.home}/.local/bin:{self.home}/.opencode/bin:/opt/homebrew/bin:"
                         "/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                "OPENCODE_DB": str(self.base / "opencode.db"),
-                "OPENCODE_CONFIG_DIR": str(self.base / "config"),
+                "OPENCODE_DB": str(self.state / "opencode.db"),
+                "OPENCODE_CONFIG_DIR": str(self.state / "config"),
                 "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
                 "GIT_TERMINAL_PROMPT": "0", "HOMEBREW_NO_INSTALL_CLEANUP": "1",
             }
             return
-        self.branch = "studio/" + sid[:12]
-        self.base = directory / ("worktrees" if self.repo else "shells") / sid
-        self.work = self.base / ("checkout" if self.repo else "work")
         self.home = self.base / "home"
         self.env = {
             "HOME": str(self.home), "PWD": str(self.work), "TMPDIR": str(self.home / "tmp") + "/",
@@ -164,25 +171,27 @@ class Workspace:
 
     async def git(self, *args, limit=30000):
         env = dict(self.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
-        return await capture([*self.sandbox(), *GIT, *args], self.work, env, limit)
+        prefix = [] if self.full_shell else self.sandbox()
+        return await capture([*prefix, *GIT, *args], self.work, env, limit)
 
     async def prepare(self):
-        if self.full_shell:
-            if self.base.resolve() != self.base:
-                raise WorkerError("Shell session paths cannot be symlinks.")
-            self.base.mkdir(mode=0o700, parents=True, exist_ok=True)
-            return
-        if not Path(SANDBOX).is_file():
-            raise WorkerError("Command execution needs macOS sandbox-exec.")
         if self.repo and (self.repo.resolve() != self.repo or not (self.repo / ".git").is_dir()
                           or (self.repo / ".git").is_symlink()):
             raise WorkerError("The configured checkout is unavailable.")
-        for path in (self.base, self.work, self.home, self.home / "tmp"):
-            if path.resolve() != path:
+        if self.full_shell:
+            if self.state.resolve() != self.state or self.work.resolve() != self.work:
                 raise WorkerError("Workspace paths cannot be symlinks.")
-        (self.home / "tmp").mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        else:
+            if not Path(SANDBOX).is_file():
+                raise WorkerError("Command execution needs macOS sandbox-exec.")
+            for path in (self.base, self.work, self.home, self.home / "tmp"):
+                if path.resolve() != path:
+                    raise WorkerError("Workspace paths cannot be symlinks.")
+            (self.home / "tmp").mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.repo:
-            self.work.mkdir(mode=0o700, exist_ok=True)
+            if not self.full_shell:
+                self.work.mkdir(mode=0o700, exist_ok=True)
             return
         if not self.work.exists():
             # Only the host creates worktrees. No repository hooks or user-provided Git arguments.
@@ -239,8 +248,7 @@ class Workspace:
                 turn["changes"] = await self.changes()
 
     async def invoke(self, binary, model, turn, usage, context):
-        # Only a host Shell turn skips sandbox-exec. Its tools use the Mac's
-        # normal file creation permissions, while the web app retains its private umask.
+        # Host tools use the Mac's normal umask. The web app retains its private umask.
         def prefix(port=None):
             return [] if self.full_shell else self.sandbox(port)
 
@@ -258,12 +266,17 @@ class Workspace:
                         break
                 else:
                     raise WorkerError("The private OpenCode server failed to start.")
-            turn["status"] = "Working in " + turn["repo"] if self.repo else "Checking this Mac"
-            instructions = HOST_INSTRUCTIONS if self.full_shell else SHELL_INSTRUCTIONS
-            instructions = INSTRUCTIONS if self.repo else instructions + context
+            turn["status"] = "Working in " + turn["repo"] if self.repo else "Working"
+            if self.full_shell:
+                instructions = HOST_INSTRUCTIONS
+                if self.repo:
+                    instructions += ("Your starting directory is the selected Git worktree. Make project changes "
+                                     "there and run tests. Leave changes uncommitted unless asked to publish.\n")
+            else:
+                instructions = INSTRUCTIONS if self.repo else SHELL_INSTRUCTIONS
             command = [*prefix(port), binary, "run", "--server", f"http://127.0.0.1:{port}",
                        "--auto", "--format", "json", "--session", "ses_" + self.sid,
-                       "--model", model, instructions + turn["prompt"]]
+                       "--model", model, instructions + context + turn["prompt"]]
             async with process(command, self.work, env, umask=mask) as runner:
                 async for raw in runner.stdout:
                     try:

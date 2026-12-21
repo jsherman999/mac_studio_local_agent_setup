@@ -225,7 +225,12 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
     async def test_retired_brew_tool(self):
         await self.send("brew upgrade", mode="brew", status=400)
         self.assertEqual((await self.web.get("/api/brew/packages")).status, 404)
-        self.assertNotIn('id="brew"', await (await self.web.get("/")).text())
+        home = await (await self.web.get("/")).text()
+        self.assertNotIn('id="brew"', home)
+        self.assertNotIn('id="shell"', home)
+        script = await (await self.web.get("/app.js")).text()
+        for old in ("Use Mac shell", 'button("Mac shell"', 'setMode("shell")', "Run on Mac"):
+            self.assertNotIn(old, script)
         self.assertNotIn("brew", await (await self.web.get("/api/config")).json())
 
     async def test_full_shell_access(self):
@@ -246,13 +251,10 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
             await app.start_server()
             self.addAsyncCleanup(app.close)
             config = await (await app.get("/api/config")).json()
-            self.assertTrue(config["shell"])
-            self.assertEqual(config["shellUser"], user.pw_name)
-            req = dict(mode="shell", model=self.model, prompt="brew --version")
-            for wrong in ("", "someone-else"):
-                response = await app.post("/api/turn", json=dict(req, shellUser=wrong))
-                self.assertEqual(response.status, 409)
-            req.update(shellUser=user.pw_name, repo="/tmp", home="/tmp", shell="/bin/false")
+            self.assertNotIn("shell", config)
+            self.assertEqual(config["account"], user.pw_name)
+            req = dict(model=self.model, prompt="brew --version", shellUser="someone-else",
+                       repo="/tmp", home="/tmp", shell="/bin/false")
             with patch.object(Workspace, "run", autospec=True) as worker:
                 response = await app.post("/api/turn", json=req)
                 self.assertEqual(response.status, 202)
@@ -268,12 +270,32 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job.work, job.home)
                 self.assertNotIn("JEV_API_TOKEN", job.env)
                 self.assertIn(sid, job.env["OPENCODE_DB"])
-                self.assertEqual(turn["mode"], "shell")
+                self.assertEqual(turn["mode"], "chat")
                 self.assertEqual(turn["shellUser"], user.pw_name)
                 self.assertNotIn("brew", turn)
                 self.assertIn("Current request", context)
-            with self.assertRaises(WorkerError):
-                Workspace(self.path.resolve(), self.path, sid, full_shell=True)
+            project = Workspace(self.path.resolve(), self.path, sid, full_shell=True)
+            self.assertEqual(project.env["HOME"], job.env["HOME"])
+            self.assertNotEqual(project.env["OPENCODE_DB"], job.env["OPENCODE_DB"])
+            self.assertEqual(project.work, self.path.resolve() / "worktrees" / sid / "checkout")
+            with patch.object(os, "geteuid", return_value=0), self.assertRaises(WorkerError):
+                Workspace(self.path.resolve(), None, sid, full_shell=True)
+
+    async def test_helper_failure_preserves_work(self):
+        async def tool(workspace, model, turn, context):
+            turn.update(answer="Changed one file", tokens=11)
+            self.assertEqual(server.LocalCode.live_answer(turn), "")
+
+        turn = dict(prompt="Edit", mode="chat", shell="ed" * 16, shellUser="user",
+                    model="speaker", helper="Local agent", answer="")
+        model = dict(worker="local/model", name="Speaker")
+        with (patch.object(Workspace, "run", tool), patch.object(os, "geteuid", return_value=os.getuid() or 1),
+              patch.object(agents, "generate", side_effect=agents.Failure("offline"))):
+            await agents.run(self.backend, model, [], turn, {}, self.path.resolve(), None)
+        self.assertEqual(turn["answer"], "Changed one file")
+        self.assertIn("could not finish", turn["error"])
+        self.assertEqual(turn["tokens"], 11)
+        self.assertNotIn("localResult", turn)
 
     @unittest.skipIf(os.geteuid() == 0, "host shell cannot run as root")
     async def test_host_and_worker_separation(self):
@@ -305,13 +327,61 @@ esac
             await host.invoke(str(fake), self.model, turn, {}, "")
             self.assertEqual(turn["answer"], "done")
 
+    async def test_all_prompt_routes(self):
+        user = pwd.getpwuid(os.geteuid())
+        tools = agents.configured_models()
+        tools["speaker"] = dict(name="Speaker", relic=True, url=agents.RELIC)
+        calls = []
+
+        async def worker(workspace, model, turn, context=""):
+            calls.append((workspace, model, turn["mode"], context))
+            turn.update(answer="local evidence", activity="$ id  [exit 0]", tokens=5)
+
+        async def discover(_):
+            return tools
+
+        with (patch.dict(os.environ, STUDIO_SHELL="full"), patch.object(os, "geteuid", return_value=501),
+              patch.object(pwd, "getpwuid", return_value=user), patch.object(agents, "discover", discover),
+              patch.object(agents, "repositories", return_value={"sample": "/sample"}),
+              patch.object(Workspace, "run", worker)):
+            client = TestClient(TestServer(server.application(self.path.resolve())))
+            await client.start_server()
+            self.addAsyncCleanup(client.close)
+            config = await (await client.get("/api/config")).json()
+            self.assertEqual(config["helper"], "Mistral 5 Nano")
+            for mode, name in [("chat", self.model), ("agent", self.model), ("search", self.model),
+                               ("jev", self.model), ("chat", "speaker"), ("agent", "speaker")]:
+                req = dict(mode=mode, model=name, prompt="test", url="https://example.org", repo="sample")
+                reply = await client.post("/api/turn", json=req)
+                self.assertEqual(reply.status, 202)
+                url = "/api/sessions/" + (await reply.json())["id"]
+                await (await client.get(url + "/stream")).read()
+                turn = (await (await client.get(url)).json())["turns"][-1]
+                self.assertNotIn("error", turn)
+                job, worker_id, tool_mode, context = calls[-1]
+                self.assertTrue(job.full_shell)
+                self.assertEqual(job.repo, Path("/sample") if mode == "agent" else None)
+                self.assertEqual(tool_mode, mode)
+                self.assertEqual(worker_id, "studio-nano/mistral-5-nano")
+                self.assertNotIn("localResult", turn)
+                if name == "speaker":
+                    self.assertEqual(turn["helper"], "Mistral 5 Nano")
+                    self.assertEqual(turn["answer"], "Relic")
+                if name == "speaker" or mode in ("search", "jev"):
+                    self.assertIn("local evidence", self.calls[-1].content.decode())
+                if mode in ("search", "jev"):
+                    snippet = turn["sources"][0]["snippet"]
+                    self.assertNotIn(snippet, context)
+                    self.assertIn(snippet, self.calls[-1].content.decode())
+            self.assertEqual(len(calls), 6)
+
     async def test_shell_mode(self):
         await self.send(mode="shell", status=403)
         with patch.dict(os.environ, STUDIO_SHELL="1"):
             app = TestClient(TestServer(server.application(self.path.resolve())))
             await app.start_server()
             self.addAsyncCleanup(app.close)
-        self.assertTrue((await (await app.get("/api/config")).json())["shell"])
+        self.assertEqual((await (await app.get("/api/config")).json())["account"], "")
         jobs = []
 
         async def shell(workspace, model, turn, context):
@@ -321,8 +391,7 @@ esac
             jobs.append(workspace.work)
             turn.update(answer="arm64", activity="$ uname -m  [exit 0]")
 
-        req = dict(mode="shell", model=self.model, prompt="Check the processor", repo="../../other", shell="/tmp")
-        self.assertEqual((await app.post("/api/turn", json=dict(req, shellUser="admin"))).status, 409)
+        req = dict(model=self.model, prompt="Check the processor", repo="../../other", shell="/tmp", shellUser="admin")
         with patch.object(Workspace, "run", shell):
             for _ in range(2):
                 response = await app.post("/api/turn", json=req)

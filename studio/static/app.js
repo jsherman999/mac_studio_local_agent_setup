@@ -84,7 +84,6 @@ async function connect() {
   try {
     config = await api("config");
     $("githubTab").hidden = !config.github;
-    $("shell").hidden = !config.shell || !config.models.some(m => m.worker);
     $("agent").hidden = !config.repos.length && !config.github;
     $("write").hidden = !$("agent").hidden;
     $("jev").hidden = $("browseJev").hidden = !config.jev;
@@ -152,6 +151,7 @@ const dismiss = () => $("dialog").close();
 $("dismiss").onclick = dismiss;
 $("settings").onclick = () => modal("LocalCode settings",
   node("p", config.models.length + " local models · All connected devices share sessions and enabled tools."),
+  ...(config.account ? [node("p", "Every prompt can run commands as " + config.account + " on this Mac, including sudo.")] : []),
   button("Switch to " + (localStorage.theme === "dark" ? "light" : "dark") + " theme", "settings", () => {
     localStorage.theme = localStorage.theme === "dark" ? "light" : "dark"; setTheme(); dismiss();
   }));
@@ -184,24 +184,24 @@ function picker(preferred) {
   const requested = preferred || select.value || localStorage.model;
   select.replaceChildren();
   for (const m of config.models) {
-    if (!["agent", "shell"].includes(mode) || m.worker) select.add(new Option(m.name, m.id));
+    if (mode !== "agent" || m.worker || config.helper) {
+      const helper = !m.worker && config.helper ? " · tools via " + config.helper : "";
+      select.add(new Option(m.name + helper, m.id));
+    }
   }
   if ([...select.options].some(o => o.value === requested)) select.value = requested;
-  $("modelName").textContent = select.selectedOptions[0]?.text || "No model";
+  $("modelName").textContent = config.models.find(m => m.id === select.value)?.name || "No model";
 }
 $("model").onchange = () => {
   localStorage.model = $("model").value;
-  $("modelName").textContent = $("model").selectedOptions[0].text;
+  $("modelName").textContent = config.models.find(m => m.id === $("model").value).name;
 };
 function setMode(next, focus = true) {
   mode = next;
   picker();
   $("modeBar").hidden = mode === "chat";
-  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"Repository agent", shell:config.shellUser ? "Full shell · " + config.shellUser : "Mac shell"}[mode] || "";
+  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"Repository agent"}[mode] || "";
   $("hint").textContent = {
-    shell:config.shellUser
-      ? "Commands can change files, access the network and use sudo. Output is shared on this LAN."
-      : "Sandboxed shell. Personal files and admin commands are restricted.",
     search:"Your prompt goes to SearXNG and its search engines. Only the current prompt is sent.",
     jev:"Jev can interact with sites. Page content and your goal may go to hosted providers and incur charges.",
     agent:$("repo").disabled ? "Continuing in this session’s worktree. Start a new session to switch repos."
@@ -214,11 +214,9 @@ function setMode(next, focus = true) {
   $("repo").required = mode === "agent";
   $("attach").disabled = mode !== "chat";
   $("web").setAttribute("aria-pressed", mode === "search");
-  $("shell").setAttribute("aria-pressed", mode === "shell");
   $("prompt").placeholder = {chat:"Ask anything, or describe a task…", search:"What should I search for?",
-    shell:"Enter a command or describe a task on this Mac…",
     jev:"Describe what Jev should do on the page…", agent:"Describe the change and how to test it…"}[mode];
-  $("run").textContent = {jev:"Run Jev", shell:"Run on Mac"}[mode] || "Run agent";
+  $("run").textContent = mode === "jev" ? "Run Jev" : "Run agent";
   busy(!!current.running);
   if (focus) {
     if (mode === "agent" && !$("repo").value) $("repo").focus();
@@ -226,7 +224,6 @@ function setMode(next, focus = true) {
   }
 }
 $("reset").onclick = () => setMode("chat");
-$("shell").onclick = () => setMode(mode === "shell" ? "chat" : "shell");
 $("web").onclick = () => setMode(mode === "search" ? "chat" : "search");
 $("search").onclick = () => setMode("search");
 $("agent").onclick = () => setMode("agent");
@@ -238,7 +235,6 @@ $("write").onclick = () => {
 $("tools").onclick = () => {
   const pick = name => () => { dismiss(); setMode(name); };
   const items = [button("Chat", "chat", pick("chat")), button("Web search", "globe", pick("search"))];
-  if (!$("shell").hidden) items.push(button("Mac shell", "terminal", pick("shell")));
   if (config.jev) items.push(button("Jev browser task", "pointer", pick("jev")));
   if (config.repos.length || config.github) items.push(button("Code in repo", "terminal", pick("agent")));
   modal("Tools", ...items);
@@ -257,7 +253,7 @@ $("file").onchange = async () => {
 };
 
 function busy(active) {
-  const action = ["jev", "agent", "shell"].includes(mode);
+  const action = ["jev", "agent"].includes(mode);
   $("send").hidden = active || action;
   $("run").hidden = active || !action;
   $("stop").hidden = !active;
@@ -289,9 +285,7 @@ async function openSession(id, reload = false) {
       clearBrowser();
       const last = next.turns.at(-1)?.mode;
       const coding = attached && (config.repos.includes(attached) || (config.github && workspace.ref));
-      const sameShell = (next.turns.at(-1)?.shellUser || "") === config.shellUser;
-      const resume = (last === "shell" && sameShell && !$("shell").hidden) || (last === "agent" && coding);
-      setMode(resume ? last : "chat", false);
+      setMode(last === "agent" && coding ? "agent" : "chat", false);
       picker(next.turns.at(-1)?.model || localStorage.model);
     } else if (mode === "agent") {
       setMode(mode, false);
@@ -333,6 +327,7 @@ async function follow(id, signal) {
       const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
       $("live").textContent = update.answer;
       if ($("liveLog")) {
+        $("liveLog").parentElement.hidden = !update.activity;
         $("liveLog").textContent = update.activity;
         $("liveLog").scrollTop = $("liveLog").scrollHeight;
       }
@@ -348,7 +343,7 @@ $("prompt").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (!mobile.matches || e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     if (!current.running && !$("send").hidden) $("composer").requestSubmit();
-    else if (!current.running && ["agent", "shell"].includes(mode)) $("composer").requestSubmit($("run"));
+    else if (!current.running && mode === "agent") $("composer").requestSubmit($("run"));
   }
 };
 $("jobUrl").onkeydown = e => {
@@ -357,10 +352,9 @@ $("jobUrl").onkeydown = e => {
 $("composer").onsubmit = async e => {
   e.preventDefault();
   if (pending || current.running || !$("prompt").value.trim()) return;
-  if (["jev", "agent", "shell"].includes(mode) && e.submitter !== $("run")) return;
+  if (["jev", "agent"].includes(mode) && e.submitter !== $("run")) return;
   const data = {id:current.id, model:$("model").value, prompt:$("prompt").value, mode,
                 url:$("jobUrl").value, repo:$("repo").value, ref:$("repo").selectedOptions[0]?.dataset.ref || ""};
-  if (mode === "shell") data.shellUser = config.shellUser;
   pending = true;
   $("send").disabled = true;
   try {
@@ -368,7 +362,7 @@ $("composer").onsubmit = async e => {
     $("prompt").value = "";
     $("jobUrl").value = "";
     drafts.delete(current.id);
-    if (!["agent", "shell"].includes(data.mode)) setMode("chat", false);
+    if (data.mode !== "agent") setMode("chat", false);
     openSession(id, true);
     await refresh();
   } catch (e) { toast(e.message); }
@@ -401,15 +395,17 @@ function render(t) {
   mark.src = "/mark.svg";
   mark.alt = "";
   heading.append(mark, node("span", t.name));
-  const label = {brew:"Mac Studio", search:"SearXNG", jev:"Jev", shell:t.shellUser ? "Shell · " + t.shellUser : "Mac shell", agent:"OpenCode · " + t.repo}[t.mode];
+  const label = {brew:"Mac Studio", search:"SearXNG", jev:"Jev", agent:"OpenCode · " + t.repo}[t.mode];
   if (label) heading.append(node("small", label));
+  if (t.helper) heading.append(node("small", "Tools via " + t.helper));
   const answer = node("div", t.answer, "answer");
   box.append(node("div", t.prompt, "user"), heading, answer);
-  if (t.workspace || t.shell || t.brew) {
+  if (t.activity || (t.status && (t.workspace || t.shell))) {
     const log = node("details", undefined, "activity");
     const output = node("pre", t.activity || "");
     if (t.status) output.id = "liveLog";
-    log.open = !!t.status || !!t.shell || !!t.brew;
+    log.hidden = !t.activity;
+    log.open = !!t.status || !!t.brew;
     log.append(node("summary", t.brew ? "Homebrew output" : "Commands and tool activity"), output);
     answer.before(log);
   }
@@ -434,13 +430,9 @@ function render(t) {
     $("jobUrl").value = t.url || "";
     if (t.repo) $("repo").value = t.repo;
     const unavailable = (t.mode === "agent" && !config.repos.includes(t.repo) && !(config.github && t.ref)) ||
-      (t.mode === "jev" && !config.jev) || ((t.mode === "shell" || t.brew) && $("shell").hidden);
-    setMode(unavailable ? "chat" : t.brew ? "shell" : t.mode);
+      (t.mode === "jev" && !config.jev);
+    setMode(unavailable || t.brew || t.mode === "shell" ? "chat" : t.mode);
   }, true));
-  if (t.mode === "chat" && !$("shell").hidden) actions.append(button("Use Mac shell", "terminal", () => {
-    if (!$("prompt").value) $("prompt").value = t.prompt;
-    setMode("shell");
-  }));
   if (t.sources) actions.append(button(t.sources.length + (t.sources.length === 1 ? " source" : " sources"),
     "layers", () => { panel("sources"); sources([t]); }));
   if (t.changes) {

@@ -15,12 +15,12 @@ For automatic startup on reboot, stop the foreground server and run
 `make web-boot`. Use `make web-install` for startup at login or `make web`
 for loopback only. LocalCode is separate from `make all` and Night Elves.
 
-Use [Mac shell](STUDIO.md#mac-shell) without a repository. Tap **Shell**,
-choose a supported model, enter a task or command and select **Run on Mac**.
-**Use Mac shell** copies an existing chat question into Shell. In full mode,
-the account beside **Full shell** has its normal Mac file, network and sudo
-access. Homebrew runs through Shell too. Try “Run `brew --version`”.
-Full Shell on the LAN gives the same privileges to every device on that subnet.
+With [full Mac access](STUDIO.md#mac-shell), use the normal prompt for
+commands, files and network tasks. Try “Run `brew --version`.” Every prompt
+can use the service account's existing privileges, including sudo. This
+applies to every device on the configured subnet. Expand **Commands and tool
+activity** to check results. Models labeled **tools via** use another local
+model for tool execution and write the final answer themselves.
 
 To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
 Choose **Code in repo**, select a project and model, enter your task and
@@ -75,9 +75,9 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
 - **OpenCode** runs on demand. MCP's `local_agent_task` creates a fresh worktree
-  per task. LocalCode starts a private OpenCode server for each Shell and coding
-  turn. Coding turns run in a macOS sandbox and reuse the session's worktree.
-  Full Shell runs as the service user outside the sandbox.
+  per task. In full mode LocalCode starts a private OpenCode server for each
+  prompt as the service user. Repository tasks start in the session worktree.
+  Other prompts start in the account's home directory.
 
 **Checking and restarting**
 

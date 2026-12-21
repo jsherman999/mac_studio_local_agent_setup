@@ -39,7 +39,7 @@ flowchart LR
   UI --> LMS
   UI --> SX
   UI --> JEV
-  UI -. configured checkouts .-> OC
+  UI -. prompts and project tasks .-> OC
   UI -. optional host GitHub CLI .-> GH[GitHub]
   OC --> LMS
   OC --> WT
@@ -138,22 +138,21 @@ For login-only startup use `make web-install`. For loopback only use `make web`.
 
 ### Run commands on the Mac
 
-After `make opencode`, configure [Mac shell](docs/STUDIO.md#mac-shell) in
-`~/.config/local-agent/local-agent.env`. Set `STUDIO_SHELL=full` for the service
-account's home, files, network and existing sudo privileges. This starts on
-loopback only. To share full Shell, set `STUDIO_SHELL_LAN` to the exact private
-subnet printed by the LAN server. [Restart LocalCode](docs/STUDIO.md#access-and-maintenance)
-and reload the page.
+With [full Mac access](docs/STUDIO.md#mac-shell) enabled, use the ordinary
+prompt for questions and tasks. Try “Run `brew --version` and check disk
+space.” Expand **Commands and tool activity** to inspect the output and
+exit codes. **Code in repo** opens a persistent Git worktree with the same
+account privileges. **Web** and **Use Jev** add sources to a request.
 
-**Every device on that subnet can run commands as the service user. If that
-user has passwordless sudo, every device there can run commands as root.**
-Leave the LAN setting empty for local access only. `STUDIO_SHELL=1` keeps
-the limited sandboxed shell. `STUDIO_SHELL=0` disables Shell.
+After `make opencode`, set `STUDIO_SHELL=full` in
+`~/.config/local-agent/local-agent.env`. To enable full access over the LAN,
+set `STUDIO_SHELL_LAN` to the exact private subnet printed by the server.
+[Restart LocalCode](docs/STUDIO.md#access-and-maintenance) and reload the page.
 
-Select **Shell** beside the model picker. Check the account shown under
-**Full shell**, enter a request such as “Run `brew outdated`” and tap
-**Run on Mac**. Open **Commands and tool activity** for output and exit codes.
-Homebrew uses the same Shell as other commands.
+**Every prompt from every device on that subnet can run commands as the
+service user. Passwordless sudo grants those devices root access.** Use only
+on a trusted network. Leave the LAN setting empty to keep full access on
+loopback. The default `STUDIO_SHELL=0` disables Mac commands in ordinary chat.
 
 ### Edit and test a local repository
 
@@ -167,7 +166,7 @@ Restart LocalCode and reload the page.
 3. Expand **Commands and tool activity** for commands, output and exit codes.
    Open **Changes** for the diff, branch and path on the Mac.
 
-Follow-ups use the same Git worktree. Your original checkout stays untouched.
+Follow-ups use the same Git worktree. In full mode the model can also edit other paths.
 
 ### Browse GitHub and publish changes
 
@@ -191,8 +190,8 @@ limits and retrying a failed push.
 tools, including reading private repositories, running commands, upgrading
 packages and pushing directly to `main` under your account.** HTTP is unencrypted.
 Only use a trusted private network. Leave both `STUDIO_REPOS` and
-`STUDIO_GITHUB_USER` empty to hide the repository tools. Full Shell can still
-read and modify repositories directly. Use `STUDIO_SHELL=0` to disable Shell.
+`STUDIO_GITHUB_USER` empty to hide the repository tools. Full access still permits
+direct repository edits and Git commands. Set `STUDIO_SHELL=0` to disable it.
 **Web** sends the prompt to search engines through SearXNG. **Run Jev** may
 incur hosted charges.
 

@@ -138,14 +138,19 @@ class LocalCode:
             (self.shell_lan or ipaddress.ip_address(request.remote).is_loopback)
         )
 
+    def helper(self):
+        # Some locally discovered chat models do not implement OpenCode tools.
+        return next((m for m in self.models.values() if m.get("worker")), None)
+
     async def config(self, request):
         # At boot the web daemon can start before the user's local model servers.
         self.models = await agents.discover(self.client)
+        account = self.shell_user if self.shell_enabled(request) else ""
+        helper = self.helper() if account else None
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
-            "shell": self.shell_enabled(request),
-            "shellUser": self.shell_user if self.shell_enabled(request) else "",
+            "account": account, "helper": helper["name"] if helper else "",
             "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user,
         })
 
@@ -220,7 +225,8 @@ class LocalCode:
             if turn["mode"] != "agent" or turn.get("workspace"):
                 turn["html"] = MD.render(turn["answer"])
         if sid in self.active:
-            turns[-1] = self.active[sid][1]
+            active = self.active[sid][1]
+            turns[-1] = dict(active, answer=self.live_answer(active))
         return web.json_response(dict(info, turns=turns, running=sid in self.active))
 
     async def change(self, request):
@@ -245,22 +251,27 @@ class LocalCode:
         sid = data.get("id", "")
         model = self.models.get(data.get("model"))
         mode = data.get("mode", "chat")
+        if mode == "shell":  # Older tabs can still submit a prompt during an upgrade.
+            if not self.shell_enabled(request):
+                raise web.HTTPForbidden(text="Commands are disabled on this connection.")
+            mode = "chat"
         if (not prompt or len(prompt) > 60000 or not model
-                or mode not in ("chat", "search", "jev", "agent", "shell")):
+                or mode not in ("chat", "search", "jev", "agent")):
             raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
         turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
                     started=time.time(), answer="", status="Queued")
-        if mode == "shell":
-            if not self.shell_enabled(request) or not model.get("worker"):
-                raise web.HTTPForbidden(text="Choose a local OpenCode model with Mac shell enabled.")
-            # Reject stale clients showing the limited-shell UI. The client cannot
-            # select the account, privileges or worker configuration.
-            if data.get("shellUser", "") != self.shell_user:
-                raise web.HTTPConflict(text="Shell settings changed. Reload LocalCode before running commands.")
-            if self.shell_user:
-                if not ipaddress.ip_address(request.remote).is_loopback and "Origin" not in request.headers:
-                    raise web.HTTPForbidden(text="Open Shell from this Mac's LocalCode page.")
-                turn["shellUser"] = self.shell_user
+        # Permissions are a property of the service, never a browser option.
+        full = self.shell_enabled(request) and self.shell == "full"
+        if full:
+            if not ipaddress.ip_address(request.remote).is_loopback and "Origin" not in request.headers:
+                raise web.HTTPForbidden(text="Use the LocalCode page on this Mac.")
+            turn["shellUser"] = self.shell_user
+            if not model.get("worker"):
+                helper = self.helper()
+                if not helper:
+                    raise web.HTTPServiceUnavailable(text="No local OpenCode model is configured.")
+                turn["helper"] = helper["name"]
+                model = dict(model, worker=helper["worker"])
         if mode == "search" and len(prompt) > 1000:
             raise web.HTTPBadRequest(text="Keep the search query under 1,000 characters.")
         if mode == "jev":
@@ -286,7 +297,7 @@ class LocalCode:
             sid = secrets.token_hex(16)
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (sid, " ".join(prompt.split())[:64], time.time()))
         history = self.history(sid)
-        if mode == "shell":
+        if mode != "agent" and (full or (self.shell == "1" and model.get("worker") and mode == "chat")):
             turn["shell"] = sid
         if mode == "agent":
             attached = next((t["repo"] for t in history if t.get("workspace")), None)
@@ -328,6 +339,13 @@ class LocalCode:
             self.db.execute("UPDATE turns SET data=? WHERE id=?", (json.dumps(turn), row))
             self.db.execute("UPDATE sessions SET updated=? WHERE id=?", (time.time(), sid))
 
+    @staticmethod
+    def live_answer(turn):
+        # A helper report is internal until the selected model writes its reply.
+        if (turn.get("helper") or turn.get("sources")) and turn.get("shellUser") and "localResult" not in turn:
+            return ""
+        return turn["answer"]
+
     async def stream(self, request):
         sid = request.match_info["sid"]
         self.session(sid)
@@ -336,7 +354,7 @@ class LocalCode:
         last = ""
         while sid in self.active:
             turn = self.active[sid][1]
-            line = json.dumps({"answer": turn["answer"], "status": turn["status"],
+            line = json.dumps({"answer": self.live_answer(turn), "status": turn["status"],
                                "activity": turn.get("activity", "")})
             if line != last:
                 await response.write((line + "\n").encode())
