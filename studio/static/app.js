@@ -132,7 +132,9 @@ function hideMenu() { $("app").classList.remove("menu"); }
 $("shade").onclick = hideMenu;
 $("new").onclick = () => openSession("");
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !$("app").hidden) refresh().catch(e => toast(e.message));
+  if (document.hidden || $("app").hidden) return;
+  refresh().catch(e => toast(e.message));
+  if (current.running && !pending) openSession(current.id, true);
 });
 document.addEventListener("keydown", e => {
   if ($("app").hidden || $("dialog").open) return;
@@ -355,19 +357,28 @@ $("composer").onsubmit = async e => {
   if (["jev", "agent"].includes(mode) && e.submitter !== $("run")) return;
   const data = {id:current.id, model:$("model").value, prompt:$("prompt").value, mode,
                 url:$("jobUrl").value, repo:$("repo").value, ref:$("repo").selectedOptions[0]?.dataset.ref || ""};
+  await submitTurn(data);
+};
+async function submitTurn(data) {
+  if (pending || current.running || data.id !== current.id) return;
   pending = true;
   $("send").disabled = true;
   try {
     const {id} = await api("turn", "POST", data);
-    $("prompt").value = "";
-    $("jobUrl").value = "";
-    drafts.delete(current.id);
-    if (data.mode !== "agent") setMode("chat", false);
+    if (!data.resume) {
+      $("prompt").value = "";
+      $("jobUrl").value = "";
+      drafts.delete(current.id);
+      if (data.mode !== "agent") setMode("chat", false);
+    } else {
+      $("repo").value = data.repo;
+      setMode("agent", false);
+    }
     openSession(id, true);
     await refresh();
   } catch (e) { toast(e.message); }
   finally { pending = false; $("send").disabled = false; }
-};
+}
 $("stop").onclick = async () => {
   $("stop").disabled = true;
   try { await api("sessions/" + current.id + "/stop", "POST"); }
@@ -422,7 +433,15 @@ function render(t) {
   if (t.mode === "agent" && !t.workspace) answer.replaceChildren(node("pre", t.answer));
   // Server-rendered Markdown only. Raw HTML and images are disabled.
   else if (t.html) answer.innerHTML = t.html;
-  if (t.error) box.append(node("div", t.error, "error"));
+  if (t.resume) {
+    const note = node("div", undefined, "interrupted");
+    note.append(node("span", "This run reached the old 20-minute limit. The worktree is still here."),
+      button("Continue task", "right", () => submitTurn({
+        id:t.workspace, mode:"agent", repo:t.repo, ref:t.ref || "", model:$("model").value,
+        resume:t.resume, prompt:"Continue the interrupted task in this worktree. Check what already finished, complete the remaining work and verify the result."
+      })));
+    box.append(note);
+  } else if (t.error) box.append(node("div", t.error, "error"));
   const actions = node("div", undefined, "actions");
   if (t.answer) actions.append(button("Copy answer", "copy", () => copy(t.answer), true));
   actions.append(button("Reuse prompt", "edit", () => {

@@ -150,6 +150,112 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
         self.assertIn("503", error["error"])
         self.assertNotIn("hidden backend", str(error))
 
+    async def test_idle_stream_reconnect_and_stop(self):
+        url = await self.send("long")
+        await asyncio.wait_for(self.waiting.wait(), 2)
+        with patch.object(server, "STREAM_KEEPALIVE", 0.02):
+            response = await self.web.get(url + "/stream")
+            self.assertIn("status", json.loads(await response.content.readline()))
+            self.assertEqual(await asyncio.wait_for(response.content.readline(), 2), b"\n")
+            response.close()
+        self.assertTrue((await (await self.web.get(url)).json())["running"])
+        self.assertEqual((await self.web.post(url + "/stop")).status, 200)
+        self.assertEqual((await self.completed(url))["error"], "Stopped")
+
+    async def test_long_opencode_run(self):
+        job = Workspace(self.path.resolve(), self.path, "ab" * 16)
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+
+        async def invoke(binary, model, turn, usage, context):
+            # Jump an hour while the model is silent. Give any pending deadline
+            # time to fire and deliver cancellation, without a real hour's wait.
+            with (patch.object(loop, "slow_callback_duration", 7200),
+                  patch.object(loop, "time", side_effect=lambda: clock() + 3600)):
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+            usage["completion_tokens"] = 27
+            turn["answer"] = "finished"
+
+        turn = {"prompt": "long build", "repo": "project"}
+        with (patch("studio.workspace.shutil.which", return_value="fake"),
+              patch.object(job, "prepare"), patch.object(job, "invoke", invoke),
+              patch.object(job, "changes", return_value="checked")):
+            await job.run(self.model, turn)
+        self.assertEqual(turn["answer"], "finished")
+        self.assertEqual(turn["changes"], "checked")
+        self.assertEqual(turn["tokens"], 27)
+
+    async def test_startup_deadline_and_stop(self):
+        job = Workspace(self.path.resolve(), None, "ef" * 16)
+        job.work.mkdir(parents=True)
+        fake = self.path / "fake"
+        fake.write_text("""#!/bin/sh
+echo $$ > "$1.pid"
+if [ "$1" = serve ] && [ -e ready ]; then
+  echo "listening on http://127.0.0.1:11111"
+fi
+exec sleep 30
+""")
+        fake.chmod(0o700)
+        turn = dict(prompt="long task", answer="")
+        with (patch("studio.workspace.shutil.which", return_value=str(fake)),
+              patch.object(job, "prepare"), patch.object(job, "sandbox", return_value=[])):
+            with patch("studio.workspace.STARTUP_SECONDS", 0.1):
+                with self.assertRaisesRegex(WorkerError, "did not start"):
+                    await job.run(self.model, turn)
+            self.assertFalse((job.work / "run.pid").exists())
+            (job.work / "ready").touch()
+            task = asyncio.create_task(job.run(self.model, turn))
+            try:
+                async with asyncio.timeout(4):
+                    while not (job.work / "run.pid").is_file():
+                        await asyncio.sleep(0.01)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            for child in ("serve", "run"):
+                pid = int((job.work / (child + ".pid")).read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
+    async def test_resume_timed_out_worktree_once(self):
+        with patch.object(agents, "repositories", return_value={"project": str(self.path)}):
+            client = TestClient(TestServer(server.application(self.path.resolve())))
+            await client.start_server()
+            self.addAsyncCleanup(client.close)
+        calls = []
+
+        async def work(job, model, turn, context=""):
+            calls.append((job.work, context))
+            if len(calls) == 1:
+                job.work.mkdir(parents=True)
+                (job.work / ".git").touch()
+                (job.work / "partial").write_text("saved")
+                raise WorkerError(server.OLD_RUN_TIMEOUT)
+            self.assertEqual((job.work / "partial").read_text(), "saved")
+            turn.update(answer="finished")
+
+        req = dict(mode="agent", repo="project", model=self.model, prompt="Fix the application")
+        with patch.object(Workspace, "run", work):
+            sid = (await (await client.post("/api/turn", json=req)).json())["id"]
+            url = "/api/sessions/" + sid
+            await (await client.get(url + "/stream")).read()
+            last = (await (await client.get(url)).json())["turns"][-1]
+            self.assertEqual(last["resume"], "1")
+            req.update(id=sid, prompt="Continue", resume=last["resume"])
+            self.assertEqual((await client.post("/api/turn", json=dict(req, resume="0"))).status, 409)
+            self.assertEqual((await client.post("/api/turn", json=req)).status, 202)
+            await (await client.get(url + "/stream")).read()
+            self.assertEqual((await client.post("/api/turn", json=req)).status, 409)
+            turns = (await (await client.get(url)).json())["turns"]
+            self.assertEqual(turns[-1]["answer"], "finished")
+            self.assertFalse(any("resume" in t for t in turns))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][0], calls[1][0])
+            self.assertIn("Fix the application", calls[1][1])
+
     async def test_search(self):
         t = await self.completed(await self.send("topic", mode="search", model="inkling-2-mini-metal"))
         self.assertEqual(self.calls[0].url.params["q"], "topic")

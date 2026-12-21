@@ -42,6 +42,9 @@ pre code { padding: 0; background: none }
 #run { font-size: 12px; padding: 6px 10px; margin-left: auto }
 #run:not([hidden]) + #reset { margin-left: 0 }
 .error { color: var(--red) }
+.interrupted { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--side); border: 1px solid var(--edge); border-radius: 12px; margin: 12px 0; padding: 12px; font-size: 14px }
+.interrupted span { flex: 1 1 230px }
+.interrupted button { color: var(--accent); background: var(--tint); padding: 8px 12px; font-weight: 550 }
 #sidebar, #work, #chat, #panel, #browser { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
 #sidebar { width: var(--nav); flex: none; background: var(--side); border-right: 1px solid var(--line); padding: 0 15px }
 .brand { padding: 0 3px; height: 72px; font-size: 20px; font-weight: 650; letter-spacing: -.7px }

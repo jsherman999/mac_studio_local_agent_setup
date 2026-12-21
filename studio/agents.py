@@ -303,13 +303,19 @@ async def run(client, model, history, turn, repos, directory, github):
     else:
         workspace = Workspace(directory, None, turn["shell"], full_shell=full)
 
-    if not full and mode == "agent":
+    if not full and mode == "agent" and not turn.get("resuming"):
         await workspace.run(model["worker"], turn)
         return
 
     # The command-capable worker sees the user's request, never the text
     # scraped from websites. A separate inference combines sources and results.
-    context = await shell_context(client, history, turn)
+    if turn.get("resuming"):
+        context = ("The previous run was interrupted. Use the original goal below as context. "
+                   "Inspect existing work and verify remaining steps before taking action. "
+                   "Do not repeat completed operations.\nOriginal goal:\n" + history[-1]["prompt"]
+                   + "\n\nCurrent request:\n")
+    else:
+        context = await shell_context(client, history, turn)
     if turn.get("sources"):
         context = ("LocalCode is handling the requested search or browser action separately. "
                    "Carry out any Mac, network or file work requested by the user. "

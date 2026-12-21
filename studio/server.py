@@ -27,6 +27,8 @@ from studio import agents
 from studio.github import GitHub, GitError, Publication
 from studio.workspace import Workspace, WorkerError
 
+STREAM_KEEPALIVE = 15
+OLD_RUN_TIMEOUT = "OpenCode timed out. Review the command log before continuing."
 STATIC = Path(__file__).parent / "static"
 STATE = Path.home() / ".local/share/local-agent/studio"
 MD = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
@@ -217,6 +219,14 @@ class LocalCode:
         return [json.loads(row[0]) for row in self.db.execute(
             "SELECT data FROM turns WHERE session=? ORDER BY id", (sid,))]
 
+    def resumable(self, sid, turns):
+        # Only offer a follow-up on the last interrupted project turn. Never
+        # silently recreate a missing checkout or resubmit a web action.
+        last = turns[-1] if turns else {}
+        return (last.get("mode") == "agent" and last.get("workspace") == sid
+                and last.get("error") == OLD_RUN_TIMEOUT
+                and (self.directory / "worktrees" / sid / "checkout" / ".git").is_file())
+
     async def detail(self, request):
         sid = request.match_info["sid"]
         info = self.session(sid)
@@ -227,6 +237,8 @@ class LocalCode:
         if sid in self.active:
             active = self.active[sid][1]
             turns[-1] = dict(active, answer=self.live_answer(active))
+        elif self.resumable(sid, turns):
+            turns[-1]["resume"] = str(len(turns))
         return web.json_response(dict(info, turns=turns, running=sid in self.active))
 
     async def change(self, request):
@@ -251,6 +263,8 @@ class LocalCode:
         sid = data.get("id", "")
         model = self.models.get(data.get("model"))
         mode = data.get("mode", "chat")
+        if "resume" in data and (not sid or mode != "agent"):
+            raise web.HTTPBadRequest(text="Open the interrupted repository session to continue.")
         if mode == "shell":  # Older tabs can still submit a prompt during an upgrade.
             if not self.shell_enabled(request):
                 raise web.HTTPForbidden(text="Commands are disabled on this connection.")
@@ -297,6 +311,10 @@ class LocalCode:
             sid = secrets.token_hex(16)
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (sid, " ".join(prompt.split())[:64], time.time()))
         history = self.history(sid)
+        if "resume" in data:
+            if data["resume"] != str(len(history)) or not self.resumable(sid, history):
+                raise web.HTTPConflict(text="This task has changed. Reload the session before continuing.")
+            turn["resuming"] = True
         if mode != "agent" and (full or (self.shell == "1" and model.get("worker") and mode == "chat")):
             turn["shell"] = sid
         if mode == "agent":
@@ -352,6 +370,7 @@ class LocalCode:
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await response.prepare(request)
         last = ""
+        last_write = time.monotonic()
         while sid in self.active:
             turn = self.active[sid][1]
             line = json.dumps({"answer": self.live_answer(turn), "status": turn["status"],
@@ -359,6 +378,12 @@ class LocalCode:
             if line != last:
                 await response.write((line + "\n").encode())
                 last = line
+                last_write = time.monotonic()
+            elif time.monotonic() - last_write >= STREAM_KEEPALIVE:
+                # Blank NDJSON line keeps idle connections alive without
+                # retransmitting the entire tool log or signaling progress.
+                await response.write(b"\n")
+                last_write = time.monotonic()
             await asyncio.sleep(0.12)
         await response.write(b'{"done":true}\n')
         return response

@@ -28,6 +28,11 @@ choose **Run agent**. Check **Commands and tool activity** for the test run
 and **Changes** for the files and their location. Follow-ups keep editing
 the same worktree. Start a new session for another project.
 
+[Long-running tasks](STUDIO.md#long-running-tasks) continue on the Mac while
+your phone sleeps. Reopen the session to see progress or select **Stop**.
+If a previous version stopped a project at 20 minutes, **Continue task** starts
+a follow-up in that worktree.
+
 With [GitHub enabled](STUDIO.md#github), open **GitHub**, search by repository,
 choose a branch, then browse files or select **Code in repo**. Use **Commit**
 after a coding turn to review the current worktree, enter a message and choose

@@ -17,6 +17,7 @@ from mcp_server import local_agent_mcp as agent
 PROFILE = Path(__file__).with_name("worker.sb")
 CONFIG = PROFILE.parents[1] / "config/opencode.json"
 SANDBOX = "/usr/bin/sandbox-exec"
+STARTUP_SECONDS = 20
 GIT = ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 HOST_INSTRUCTIONS = (
     "You are LocalCode, the user's local assistant. Answer conversational questions directly. "
@@ -97,7 +98,7 @@ async def process(command, cwd, env, *, merge_errors=True, umask=-1):
     try:
         yield proc
     finally:
-        # Stop the private server, tools and outstanding children on stop, timeout or disconnect.
+        # Clean up the private process group on completion, failure or Stop.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         await proc.communicate()
@@ -237,10 +238,9 @@ class Workspace:
         start = time.monotonic()
         usage = dict(prompt_tokens=0, completion_tokens=0)
         try:
-            async with asyncio.timeout(1200):
-                await self.invoke(binary, model, turn, usage, context)
-        except TimeoutError:
-            raise WorkerError("OpenCode timed out. Review the command log before continuing.") from None
+            # Only startup is time-limited. A build or model generation may be
+            # silent for a long time. Stop still cancels both process groups.
+            await self.invoke(binary, model, turn, usage, context)
         finally:
             turn["tokens"] = usage["completion_tokens"]
             agent._ledger("studio_agent" if self.repo else "studio_shell", model, usage, time.monotonic() - start)
@@ -258,14 +258,17 @@ class Workspace:
         command = [*prefix(), binary, "serve", "--hostname", "127.0.0.1", "--port", "0"]
         turn["status"] = "Starting OpenCode"
         async with process(command, self.work, env, umask=mask) as server:
-            async with asyncio.timeout(20):
-                while line := await server.stdout.readline():
-                    match = re.search(rb"listening on http://127\.0\.0\.1:(\d+)", line)
-                    if match:
-                        port = int(match[1])
-                        break
-                else:
-                    raise WorkerError("The private OpenCode server failed to start.")
+            try:
+                async with asyncio.timeout(STARTUP_SECONDS):
+                    while line := await server.stdout.readline():
+                        match = re.search(rb"listening on http://127\.0\.0\.1:(\d+)", line)
+                        if match:
+                            port = int(match[1])
+                            break
+                    else:
+                        raise WorkerError("The private OpenCode server failed to start.")
+            except TimeoutError:
+                raise WorkerError(f"OpenCode did not start within {STARTUP_SECONDS} seconds.") from None
             turn["status"] = "Working in " + turn["repo"] if self.repo else "Working"
             if self.full_shell:
                 instructions = HOST_INSTRUCTIONS

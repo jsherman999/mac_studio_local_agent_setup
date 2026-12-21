@@ -77,6 +77,27 @@ in place. The LocalCode API also accepts requests without an access key.
   its page or the domain to open a new tab. **Code** collects code blocks
   and worktree reports for inspection and copying.
 
+### Long-running tasks
+
+LocalCode imposes no overall time limit on an OpenCode task. A long build,
+test or model response can continue even when there is no output. The Mac
+runs one turn at a time. Return to the same session to check **Commands and
+tool activity** or use **Stop** to cancel a stuck job and free the queue.
+Closing the tab or locking your phone leaves the job running.
+
+If the last repository run hit the old 20-minute limit and the worktree still
+exists, open that session and tap **Continue task**. LocalCode sends a new
+turn with the original goal and asks the agent to inspect the existing work
+before finishing it. Review any deployments, commits or other side effects
+in the log. LocalCode never retries an interrupted job automatically.
+
+![Continuing a timed-out sample project on a phone](localcode-continue.png)
+
+Keep the Mac and LocalCode service running. A reboot or a service restart
+interrupts active work. The 20-second startup check only waits for a new
+OpenCode server to start listening. Individual commands, Git operations,
+model APIs and browser jobs can have their own timeouts.
+
 ## Models and tools
 
 LocalCode reads `~/.config/local-agent/local-agent.env` using the MCP server's
@@ -206,8 +227,7 @@ identifies the installed source. Run Homebrew as the Mac user without sudo.
 LocalCode's Python server remains online during an OpenCode upgrade. The next
 prompt starts a new OpenCode process. Separate OpenCode servers
 continue running their existing version until restarted. Wait for upgrades
-to finish before stopping a task or restarting LocalCode. Each turn has
-a 20-minute limit.
+to finish before stopping a task or restarting LocalCode.
 
 For OpenCode version questions, LocalCode looks up the
 [latest stable release](https://github.com/anomalyco/opencode/releases/latest)
@@ -283,7 +303,6 @@ Only remove a worktree once you no longer need to continue its session.
 - Without full access, the [macOS sandbox profile](../studio/worker.sb)
   limits writes to the checkout and scratch files. Git metadata is read-only
   to the worker. Network connections are limited to local model ports.
-- Each OpenCode run has a 20-minute limit.
 - The activity log keeps the last 20,000 characters, with up to 4,000 from
   each command's output. Diff previews show up to 30,000 characters and
   include up to 12 small new files. Check the checkout for the full changes.

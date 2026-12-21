@@ -128,8 +128,13 @@ make web-lan    # foreground, loopback and the first private LAN interface
 Open the printed LAN URL on a device on the same subnet, or
 [localhost:8780](http://127.0.0.1:8780) on the Mac. Chat opens directly without
 a sign-in or access key. Choose a local model and send a prompt. The sidebar
-keeps sessions across devices.
-Open **Browser**, **Sources** or **Code** for a side view.
+keeps sessions across devices. Open **Browser**, **Sources** or **Code**
+for a side view.
+
+LocalCode lets OpenCode tasks run until they finish or you select **Stop**.
+Return to the same session to follow progress after closing the tab. For a
+project interrupted by the old 20-minute cutoff, use [**Continue task**](docs/STUDIO.md#long-running-tasks)
+to pick up in the existing worktree.
 
 For automatic startup, stop the foreground server and run `make web-boot` as
 your Mac user. This uses sudo to install a LaunchDaemon that runs LocalCode under
