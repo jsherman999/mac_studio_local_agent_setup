@@ -160,19 +160,35 @@ class GitHub:
         full = origin_name(url.strip())
         return full if full.split("/")[0].lower() == self.user.lower() else ""
 
-    async def push(self, workspace, name, head):
+    async def push_branches(self, name):
+        """List live branch names without fetching objects into the original checkout."""
+        await self.lookup(name)
+        refs = await self.command([*self.git, "ls-remote", "--branches", f"https://github.com/{name}.git"],
+                                  self.root, "Could not read remote branches.")
+        return [line.split("\trefs/heads/", 1)[1] for line in refs.splitlines() if "\trefs/heads/" in line]
+
+    async def validate_branch(self, branch):
+        error = "Choose a valid Git branch name, such as main or feature/changes."
+        if (not branch or len(branch.encode()) > 255 or branch.startswith(("-", "+", "refs/"))
+                or branch == "HEAD" or "\0" in branch):
+            raise GitError(error)
+        await self.command([*GIT, "check-ref-format", "refs/heads/" + branch], self.root.parent, error)
+
+    async def push(self, workspace, name, head, branch):
+        await self.validate_branch(branch)
         # Recheck the logged-in account and repository permissions before each push.
         item = (await self.catalog(refresh=True)).get(name)
-        if not item or not item["push"] or item["archived"] or item["default_branch"] == workspace.branch:
+        if not item or not item["push"] or item["archived"]:
             raise GitError("This branch is unavailable for publishing.")
-        # Only a fixed HTTPS destination and a non-forced session ref. Network Git
+        # Use the verified repository and an explicit, non-forced destination ref. Network Git
         # runs in a clean temporary repository, never in the agent's checkout.
-        error = "Push failed. Check access, branch protection and remote changes. Local commits are safe."
+        error = (f"Push to {branch} failed. Check branch protection, access or newer commits on GitHub. "
+                 "The local commit is safe. Retry or choose another branch.")
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             await self.command([*self.git, "init", "--bare", "-q"], tmp, error)
             env = dict(self.env, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(workspace.repo / ".git/objects"))
             await self.command([*self.git, "push", "--porcelain", "--no-verify", f"https://github.com/{name}.git",
-                                f"{head}:refs/heads/{workspace.branch}"], tmp, error, env)
+                                f"{head}:refs/heads/{branch}"], tmp, error, env)
         self.synced.clear()
 
 
@@ -190,6 +206,9 @@ class Publication:
         target = await self.github.destination(job, self.name)
         if action in ("publish", "push") and (not target or data.get("target") != target):
             raise GitError("This session has no matching GitHub destination. Reload the review.")
+        push_branch = data.get("push_branch", "main")
+        if action != "review" and target:
+            await self.github.validate_branch(push_branch)
         message = data.get("message", "").strip()
         if action in ("commit", "publish") and (not message or len(message) > 4096 or "\0" in message):
             raise GitError("Enter a commit message of up to 4,096 characters.")
@@ -220,7 +239,16 @@ class Publication:
                                          job.work, env, 120000)
                 if rc:
                     raise GitError("Could not preview this commit.")
+                choices = []
+                warning = ""
+                if target:
+                    try:
+                        async with asyncio.timeout(12):
+                            choices = await self.github.push_branches(target)
+                    except (GitError, TimeoutError):
+                        warning = "Could not load remote branches. Check the destination before pushing."
                 return dict(target=target, branch=job.branch, version=version, head=head,
+                            push_branch="main", branches=choices, warning=warning,
                             changed=changed, stat=stat[:16000], diff=diff,
                             truncated=len(diff.encode()) >= 120000 or len(stat) > 16000)
             if data.get("version") != version:
@@ -235,10 +263,10 @@ class Publication:
                 await git("read-tree", head)
             elif changed:
                 raise GitError("Commit the pending changes before pushing.")
-            result = dict(head=head, branch=job.branch, target=target, pushed=False, error="")
+            result = dict(head=head, branch=job.branch, target=target, push_branch=push_branch, pushed=False, error="")
             if action in ("publish", "push"):
                 try:
-                    await self.github.push(job, target, head)
+                    await self.github.push(job, target, head, push_branch)
                     result["pushed"] = True
                 except GitError as exc:
                     result["error"] = str(exc)

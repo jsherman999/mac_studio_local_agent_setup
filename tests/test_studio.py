@@ -20,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="",
+os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0",
                   LOCAL_MODEL_GENERAL="mistral-5-nano", LOCAL_LLM_ENGINE="llama.cpp",
                   STUDIO_JEV_URL="http://127.0.0.1:8776", JEV_API_TOKEN="fake-jev-key",
                   LOCAL_LLM_BASE_URL="http://127.0.0.1:18947/v1", LOCAL_LLM_API_KEY="fake-key",
@@ -108,7 +108,7 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         await self.send(model="external/model", status=400)
         await self.send(prompt=[], status=400)
         await self.send(mode="agent", repo="/tmp", status=403)
-        await self.send(mode="shell", status=400)
+        await self.send(mode="raw_shell", status=400)
         for url in ("file:///etc/passwd", "http://127.0.0.1", "https://user@example.org", "http://[::1]"):
             await self.send(mode="jev", url=url, status=400)
         with self.assertRaises(ValueError):
@@ -217,6 +217,68 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
             request["repo"] = "../../example"
             self.assertEqual((await app.post("/api/turn", json=request)).status, 403)
 
+    async def test_shell_mode(self):
+        await self.send(mode="shell", status=403)
+        with patch.dict(os.environ, STUDIO_SHELL="1"):
+            app = TestClient(TestServer(server.application(self.path.resolve())))
+            await app.start_server()
+            self.addAsyncCleanup(app.close)
+        self.assertTrue((await (await app.get("/api/config")).json())["shell"])
+        jobs = []
+
+        async def shell(workspace, model, turn, context):
+            self.assertIsNone(workspace.repo)
+            self.assertIn("Current request", context)
+            jobs.append(workspace.work)
+            turn.update(answer="arm64", activity="$ uname -m  [exit 0]")
+
+        req = dict(mode="shell", model=self.model, prompt="Check the processor", repo="../../other", shell="/tmp")
+        with patch.object(Workspace, "run", shell):
+            for _ in range(2):
+                response = await app.post("/api/turn", json=req)
+                self.assertEqual(response.status, 202)
+                req["id"] = (await response.json())["id"]
+                url = "/api/sessions/" + req["id"]
+                await (await app.get(url + "/stream")).read()
+                turn = (await (await app.get(url)).json())["turns"][-1]
+                self.assertEqual(turn["shell"], req["id"])
+                self.assertNotIn("workspace", turn)
+                self.assertNotIn("repo", turn)
+                self.assertIn("exit 0", turn["activity"])
+            self.assertEqual(jobs[0], jobs[1])
+            self.assertEqual(jobs[0], self.path.resolve() / "shells" / req["id"] / "work")
+            self.assertEqual((await app.post(url + "/git", json={})).status, 403)
+
+    async def test_release_check(self):
+        calls = []
+
+        def release(request):
+            calls.append(str(request.url))
+            return httpx.Response(200, json={"tag_name": "v2.3.4"})
+
+        turn = dict(prompt="Is my OpenCode installation at the latest version?")
+        self.backend._transport = httpx.MockTransport(release)
+        info = await agents.shell_context(self.backend, [], turn)
+        self.assertEqual(calls, ["https://api.github.com/repos/anomalyco/opencode/releases/latest"])
+        self.assertIn("v2.3.4", info)
+        self.assertIn("v2.3.4", turn["activity"])
+        await agents.shell_context(self.backend, [], dict(prompt="Show OS version"))
+        self.assertEqual(len(calls), 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS sandbox")
+    async def test_mac_shell(self):
+        root = self.path.resolve()
+        job = Workspace(root, None, "aa" * 16)
+        (root / "private").write_text("test")
+        await job.prepare()
+        rc, out = await capture([*job.sandbox(), "/bin/bash", "-c",
+                                 "uname -m && sw_vers && touch local && ! touch ../escape && ! cat ../../../private"],
+                                job.work, job.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ProductVersion", out)
+        self.assertTrue((job.work / "local").exists())
+        self.assertFalse((job.base / "escape").exists())
+
     async def test_github_catalog(self):
         github = GitHub(self.path)
         github.user = "owner"
@@ -264,6 +326,7 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         with (patch.object(server, "GitHub", return_value=github),
               patch.object(agents, "repositories", return_value={"sample": str(repo)}),
               patch.object(github, "catalog", return_value={"owner/sample": item}),
+              patch.object(github, "push_branches", return_value=["main", "feature/version"]),
               patch.object(github, "checkout", return_value=repo)):
             client = TestClient(TestServer(server.application(directory)))
             await client.start_server()
@@ -299,9 +362,14 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
             url = endpoint + "/git"
             review = await (await client.post(url, json={})).json()
             self.assertIn("+new file", review["diff"])
+            self.assertEqual(review["push_branch"], "main")
+            self.assertEqual(review["branches"], ["main", "feature/version"])
             req = dict(action="publish", version=review["version"], message="Change hello", target="other/repo")
             self.assertEqual((await client.post(url, json=req)).status, 409)
             req["target"] = "owner/sample"
+            for bad in ("+refs/heads/main", "refs/heads/main", "main:other", "bad..branch", "HEAD", "-f", ""):
+                self.assertEqual((await client.post(url, json=dict(req, push_branch=bad))).status, 409)
+            self.assertEqual(git("rev-parse", job.branch), review["head"])
             (job.work / "new").write_text("changed after review")
             self.assertEqual((await client.post(url, json=req)).status, 409)
             req["version"] = (await (await client.post(url, json={})).json())["version"]
@@ -319,7 +387,7 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
             async def local_push(command, cwd, error, env=None, **kwargs):
                 if "push" in command:
                     self.assertEqual(command[-2], "https://github.com/owner/sample.git")
-                    self.assertEqual(command[-1], save["head"] + ":refs/heads/" + job.branch)
+                    self.assertEqual(command[-1], save["head"] + ":refs/heads/" + req.get("push_branch", "main"))
                     self.assertNotIn("--force", command)
                     command[-2] = str(remote)
                     env = dict(env, GIT_ALLOW_PROTOCOL="file")
@@ -329,7 +397,22 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
                 req.update(action="push", version=review["version"])
                 saved = await (await client.post(url, json=req)).json()
                 self.assertTrue(saved["pushed"])
-            self.assertEqual(git("--git-dir", str(remote), "rev-parse", job.branch), save["head"])
+                self.assertEqual(saved["push_branch"], "main")
+                self.assertEqual(git("--git-dir", str(remote), "rev-parse", "main"), save["head"])
+                req["push_branch"] = "feature/version"
+                pushed = await (await client.post(url, json=req)).json()
+                self.assertTrue(pushed["pushed"])
+                self.assertEqual(git("--git-dir", str(remote), "rev-parse", "feature/version"), save["head"])
+                self.assertEqual(git("show", "main:hello"), "hi")
+                # A remote update must survive a stale re-publish from this session.
+                other = git("--git-dir", str(remote), "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "commit-tree", "main^{tree}", "-p", "main", "-m", "New remote commit")
+                git("--git-dir", str(remote), "update-ref", "refs/heads/main", other)
+                req["push_branch"] = "main"
+                refused = await (await client.post(url, json=req)).json()
+                self.assertFalse(refused["pushed"])
+                self.assertIn("failed", refused["error"])
+                self.assertEqual(git("--git-dir", str(remote), "rev-parse", "main"), other)
 
     async def test_events(self):
         turn = dict(workdir="/work")

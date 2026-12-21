@@ -71,7 +71,7 @@ header { padding: 0 22px 0 28px; height: 62px; flex: none; border-bottom: 1px so
 #title { font-weight: 550; letter-spacing: -.015em; flex-shrink: 1 }
 #views { gap: 4px; color: var(--dim); font-size: 13px }
 #views button { padding: 7px 10px; white-space: nowrap }
-#views button[aria-pressed=true], #web[aria-pressed=true] { background: var(--tint); color: var(--accent) }
+#views button[aria-pressed=true], #web[aria-pressed=true], #shell[aria-pressed=true] { background: var(--tint); color: var(--accent) }
 #shade, #expand, .collapsed #sidebar { display: none }
 .collapsed #expand { display: flex }
 #panes { display: flex; min-height: 0 }
@@ -95,7 +95,7 @@ header { padding: 0 22px 0 28px; height: 62px; flex: none; border-bottom: 1px so
 #modelPicker i:last-of-type, #modelPicker i:last-of-type svg { width: 13px }
 #model { position: absolute; inset: 0; opacity: 0; cursor: pointer; height: 100% }
 #modelPicker:focus-within { outline: 2px solid var(--accent) }
-#web { color: var(--dim); padding: 7px 8px; flex: none; gap: 5px }
+#web, #shell { color: var(--dim); padding: 7px 8px; flex: none; gap: 5px }
 #send, #stop { background: var(--blue); color: white; width: 36px; height: 36px; border-radius: 50% }
 #send svg { width: 21px; height: 21px }
 #modeBar { background: var(--side); border-radius: 12px; padding: 6px 12px 12px; margin-bottom: 6px }
@@ -164,6 +164,10 @@ iframe { width: 100%; border: none; flex: 1; background: white }
 .publish { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; margin: 12px 0 }
 .publish pre { width: 100%; margin: 0 }
 .publish textarea { resize: vertical }
+.publish label { align-self: stretch; color: var(--dim); white-space: nowrap }
+.publish label select { color: var(--ink); background: var(--side) }
+.publish .primary { overflow-wrap: anywhere; text-align: left }
+#shell svg { color: var(--accent) }
 .publish .row { flex-wrap: wrap }
 .publish a { font-size: 13px }
 dialog { background: var(--paper); color: var(--ink); padding: 16px; border: 1px solid var(--line); border-radius: 17px; box-shadow: 0 10px 50px #14172720; width: min(92%, 366px) }
@@ -175,6 +179,8 @@ dialog .row { margin-bottom: 12px; padding-left: 8px; font-size: 16px }
 #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--ink); color: var(--paper); font-size: 14px; border-radius: 12px; padding: 12px 18px; box-shadow: 0 4px 20px #1518201c }
 @container (max-width: 530px) {
   #modelPicker i:first-child, #web span { display: none }
+  #modelName { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+  #shell { padding: 7px 5px }
   #entry, #messages { width: calc(100% - 26px) }
   #quick { gap: 6px }
   #quick button { padding: 7px 10px; font-size: 12px; gap: 5px }

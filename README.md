@@ -136,6 +136,15 @@ your Mac user. This uses sudo to install a LaunchDaemon that runs Studio under
 your account at boot. The model and search services still start at login.
 For login-only startup use `make web-install`. For loopback only use `make web`.
 
+### Ask a model to run Mac commands
+
+After `make opencode`, set `STUDIO_SHELL=1` in
+`~/.config/local-agent/local-agent.env` and restart Studio. Select **Shell**
+beside the model picker, describe a check and tap **Run on Mac**. You can
+also select **Use Mac shell** under an existing chat reply to reuse the prompt.
+The [Mac shell guide](docs/STUDIO.md#mac-shell) explains what the model can
+inspect. No repository selection is needed.
+
 ### Edit and test a local repository
 
 After `make opencode`, set `STUDIO_REPOS` in
@@ -160,18 +169,19 @@ then restart Studio. Keep credentials out of this file and the browser.
 - Open **GitHub** to search your public and private repositories. Select a
   branch and browse files, or choose **Code in repo** to start work on the Mac.
 - After a coding turn, choose **Commit**, check the destination and current diff,
-  enter a message and use **Commit** or **Commit & push**. Pushes go to a
-  `studio/…` branch for review. You can also publish from configured local
-  checkouts with a matching GitHub origin.
+  enter a message and use **Commit** or **Commit & push**. **Push to**
+  defaults to `main`. Pick another GitHub branch or **New branch…** to
+  publish elsewhere. Local commits stay on the worktree's `studio/…` branch.
+  Pushes are fast-forward only and respect GitHub branch protection.
 
 See the [Studio guide](docs/STUDIO.md#github) for account setup, publishing
 limits and retrying a failed push.
 
 **Every device on the selected subnet can read and delete chats and use enabled
 tools, including reading private repositories, running commands and pushing
-branches under your account.** HTTP is unencrypted. Only use a trusted private
+directly to `main` under your account.** HTTP is unencrypted. Only use a trusted private
 network. Leave both `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty to disable
-repository access.
+repository access. Use `STUDIO_SHELL=0` to disable standalone shell commands.
 **Web** sends the prompt to search engines through SearXNG. **Run Jev** may
 incur hosted charges.
 

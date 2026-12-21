@@ -126,6 +126,40 @@ The default `STUDIO_JEV_URL` is `http://127.0.0.1:8776`. Set
 `STUDIO_JEV_URL=` to hide Jev. If the service requires authentication, set
 `JEV_API_TOKEN` privately on the Mac. Never include it in a prompt or URL.
 
+### Mac shell
+
+Plain chat answers from the model. **Shell** lets the model run commands on
+the Mac without choosing a repository. To enable it, install OpenCode v2 with
+`make opencode`, set `STUDIO_SHELL=1` in `~/.config/local-agent/local-agent.env`
+and [restart Studio](#access-and-maintenance). Reload open tabs. This setting
+is independent of `STUDIO_REPOS` and `STUDIO_GITHUB_USER`.
+
+1. Tap **Shell** beside the model picker or choose **Mac shell** from the
+   tools menu. To retry an earlier chat question, tap **Use Mac shell** under
+   its answer. An existing draft is preserved.
+2. Select an OpenCode model, enter your request and tap **Run on Mac**.
+   Try “Run sw_vers and uname -m” or “Is OpenCode on this Mac up to date?”
+   Mistral 5 Nano, Qwen4 35B A3B and Inkling 2 Mini support the shell.
+3. Check **Commands and tool activity** for commands, output and exit codes.
+   Follow-ups reuse the session's shell files and OpenCode conversation.
+   Tap **Shell** again or close the mode bar to return to plain chat.
+
+![Qwen running uname and sw_vers from the Mac shell on a phone](studio-shell.png)
+
+**Anyone on the served subnet can use enabled shell access.** Commands run in
+a macOS sandbox. They can inspect system information, installed programs,
+Homebrew packages and accessible processes. The shell uses a separate home
+and a writable folder at `~/.local/share/local-agent/studio/shells/<session ID>/work`.
+Personal files, admin commands and arbitrary network connections are restricted.
+Some tools, including privileged macOS executables such as `ps`, may fail.
+Use **Code in repo** to edit project files and run tests in a Git worktree.
+
+For OpenCode version questions, Studio requests the
+[latest stable release](https://github.com/anomalyco/opencode/releases/latest)
+from GitHub's public API and gives the release tag to the model. This request
+sends no prompt or GitHub credential. A version check does not install software.
+Deleting the chat leaves the shell folder on the Mac.
+
 ### Code in repo
 
 **Anyone on the selected subnet can ask the agent to read project files,
@@ -255,21 +289,29 @@ for a fresh fetch. Use **Changes** to see uncommitted work.
    **Changes** then **Review & commit**. Studio reads the current worktree.
    The review includes tracked edits, deletions and new files that Git does
    not ignore. Inspect the file list and diff for secrets or unrelated changes.
-2. Enter a message. **Commit** saves locally to the session branch. **Commit & push** also publishes that branch to the displayed GitHub repository. Local
-   checkouts need one GitHub `origin` push URL belonging to the configured
-   account. A checkout without a matching destination supports local commits.
-3. To publish a saved commit or retry a failed push, reopen **Commit** and
-   use **Push to GitHub**. **Open commit on GitHub** shows a successful push.
-   If files change after review, reload the review before trying again.
+2. Check **Push to**. It defaults to `main` even when the worktree started
+   on another branch. Choose an existing GitHub branch, the session branch
+   or **New branch…** to enter another name. If the destination does not
+   exist, a successful push creates it. Review any earlier commits in the
+   branch before publishing. Git pushes the commit and its reachable history.
+3. Enter a message. **Commit** saves locally on the worktree's `studio/…`
+   branch. **Commit & push** also publishes directly to the chosen branch
+   on GitHub. Your original local checkout stays in place. A local checkout
+   needs one GitHub `origin` push URL belonging to the configured account.
+4. To publish a saved commit or retry a failed push, reopen **Commit**, check
+   the destination and use **Push to GitHub**. **Open commit on GitHub** shows
+   a successful push. Reload the review if files change after you open it.
 
 ![Studio commit review with a sample change to a Python file](studio-commit.png)
 
 Only the host performs these Git operations. Studio verifies the session
 branch, disables repository hooks for these operations and uses a temporary
-index. Pushes use a fixed HTTPS destination and the session's `studio/…`
-branch. Studio never force-pushes, merges, or updates the default branch.
-Branch protection, workflow permissions and GitHub file limits still apply.
-A rejected push leaves the local commit in the worktree.
+index. **Direct pushes to main are enabled for everyone on the served subnet
+when GitHub access is enabled.** Studio validates the branch name, uses the
+verified HTTPS repository URL and never force-pushes. A protected branch or
+divergent remote history can block a push. The local commit stays in the
+worktree. Select a new branch to publish it separately. GitHub workflow
+permissions and file limits still apply.
 
 Disabling GitHub stops new requests. Cached repositories, worktrees and
 prior transcripts stay on disk. Protect backups and keep any caches needed by

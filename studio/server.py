@@ -106,6 +106,7 @@ class Studio:
         self.active = {}
         self.publishing = {}
         self.github = GitHub(self.directory)
+        self.shell = os.getenv("STUDIO_SHELL", "0") == "1"
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
         agents.local(agents.CFG.searxng_url)
@@ -132,7 +133,7 @@ class Studio:
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
-            "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user,
+            "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user, "shell": self.shell,
         })
 
     async def github_list(self, request):
@@ -231,10 +232,12 @@ class Studio:
         sid = data.get("id", "")
         model = self.models.get(data.get("model"))
         mode = data.get("mode", "chat")
-        if not prompt or len(prompt) > 60000 or not model or mode not in ("chat", "search", "jev", "agent"):
+        if not prompt or len(prompt) > 60000 or not model or mode not in ("chat", "search", "jev", "agent", "shell"):
             raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
         turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
                     started=time.time(), answer="", status="Queued")
+        if mode == "shell" and (not self.shell or not model.get("worker")):
+            raise web.HTTPForbidden(text="Choose a local OpenCode model with Mac shell enabled.")
         if mode == "search" and len(prompt) > 1000:
             raise web.HTTPBadRequest(text="Keep the search query under 1,000 characters.")
         if mode == "jev":
@@ -260,6 +263,8 @@ class Studio:
             sid = secrets.token_hex(16)
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (sid, " ".join(prompt.split())[:64], time.time()))
         history = self.history(sid)
+        if mode == "shell":
+            turn["shell"] = sid
         if mode == "agent":
             attached = next((t["repo"] for t in history if t.get("workspace")), None)
             if attached and attached != turn["repo"]:

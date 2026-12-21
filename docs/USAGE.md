@@ -15,6 +15,10 @@ For automatic startup on reboot, stop the foreground server and run
 `make web-boot`. Use `make web-install` for startup at login or `make web`
 for loopback only. Studio is separate from `make all` and Night Elves.
 
+Use [Mac shell](STUDIO.md#mac-shell) for machine checks without a repository.
+Tap **Shell**, choose a supported model and select **Run on Mac**. On an
+existing answer, **Use Mac shell** copies the question into shell mode.
+
 To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
 Choose **Code in repo**, select a project and model, enter your task and
 choose **Run agent**. Check **Commands and tool activity** for the test run
@@ -24,9 +28,10 @@ the same worktree. Start a new session for another project.
 With [GitHub enabled](STUDIO.md#github), open **GitHub**, search by repository,
 choose a branch, then browse files or select **Code in repo**. Use **Commit**
 after a coding turn to review the current worktree, enter a message and choose
-**Commit** or **Commit & push**. The Mac uses its saved GitHub CLI login and
-pushes the session branch. Everyone on the selected subnet shares that access,
-including private repository reads.
+**Commit** or **Commit & push**. **Push to** defaults to `main`. Select another
+branch or **New branch…** for a different destination. The Mac uses its saved
+GitHub CLI login. Everyone on the selected subnet shares that access, including
+private repository reads and direct pushes to `main`.
 
 ## What is running
 

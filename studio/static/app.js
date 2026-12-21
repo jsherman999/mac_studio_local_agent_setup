@@ -84,6 +84,7 @@ async function connect() {
   try {
     config = await api("config");
     $("githubTab").hidden = !config.github;
+    $("shell").hidden = !config.shell || !config.models.some(m => m.worker);
     $("agent").hidden = !config.repos.length && !config.github;
     $("write").hidden = !$("agent").hidden;
     $("jev").hidden = $("browseJev").hidden = !config.jev;
@@ -171,7 +172,7 @@ $("edit").onclick = () => {
   const rename = button("Save name", "edit", () => change(false));
   title.onkeydown = e => { if (e.key === "Enter") rename.click(); };
   const del = button("Delete session", "trash", () => modal("Delete session?",
-    node("p", "This removes the chat from all connected devices. Worktrees and Jev jobs are kept."),
+    node("p", "This removes the chat from all connected devices. Worktrees, shell files and Jev jobs are kept."),
     button("Cancel", "x", dismiss), button("Delete permanently", "trash", () => change(true))));
   del.className = "error";
   modal("Session options", title, rename, del);
@@ -183,7 +184,7 @@ function picker(preferred) {
   const requested = preferred || select.value || localStorage.model;
   select.replaceChildren();
   for (const m of config.models) {
-    if (mode !== "agent" || m.worker) select.add(new Option(m.name, m.id));
+    if (!["agent", "shell"].includes(mode) || m.worker) select.add(new Option(m.name, m.id));
   }
   if ([...select.options].some(o => o.value === requested)) select.value = requested;
   $("modelName").textContent = select.selectedOptions[0]?.text || "No model";
@@ -196,8 +197,9 @@ function setMode(next, focus = true) {
   mode = next;
   picker();
   $("modeBar").hidden = mode === "chat";
-  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"Repository agent"}[mode] || "";
+  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"Repository agent", shell:"Mac shell"}[mode] || "";
   $("hint").textContent = {
+    shell:"Run commands on this Mac in a separate working folder. Personal files and admin commands are restricted.",
     search:"Your prompt goes to SearXNG and its search engines. Only the current prompt is sent.",
     jev:"Jev can interact with sites. Page content and your goal may go to hosted providers and incur charges.",
     agent:$("repo").disabled ? "Continuing in this session’s worktree. Start a new session to switch repos."
@@ -210,9 +212,11 @@ function setMode(next, focus = true) {
   $("repo").required = mode === "agent";
   $("attach").disabled = mode !== "chat";
   $("web").setAttribute("aria-pressed", mode === "search");
+  $("shell").setAttribute("aria-pressed", mode === "shell");
   $("prompt").placeholder = {chat:"Ask anything, or describe a task…", search:"What should I search for?",
+    shell:"Ask about this Mac or describe a command to run…",
     jev:"Describe what Jev should do on the page…", agent:"Describe the change and how to test it…"}[mode];
-  $("run").textContent = mode === "jev" ? "Run Jev" : "Run agent";
+  $("run").textContent = mode === "jev" ? "Run Jev" : mode === "shell" ? "Run on Mac" : "Run agent";
   busy(!!current.running);
   if (focus) {
     if (mode === "agent" && !$("repo").value) $("repo").focus();
@@ -220,6 +224,7 @@ function setMode(next, focus = true) {
   }
 }
 $("reset").onclick = () => setMode("chat");
+$("shell").onclick = () => setMode(mode === "shell" ? "chat" : "shell");
 $("web").onclick = () => setMode(mode === "search" ? "chat" : "search");
 $("search").onclick = () => setMode("search");
 $("agent").onclick = () => setMode("agent");
@@ -231,6 +236,7 @@ $("write").onclick = () => {
 $("tools").onclick = () => {
   const pick = name => () => { dismiss(); setMode(name); };
   const items = [button("Chat", "chat", pick("chat")), button("Web search", "globe", pick("search"))];
+  if (!$("shell").hidden) items.push(button("Mac shell", "terminal", pick("shell")));
   if (config.jev) items.push(button("Jev browser task", "pointer", pick("jev")));
   if (config.repos.length || config.github) items.push(button("Code in repo", "terminal", pick("agent")));
   modal("Tools", ...items);
@@ -249,7 +255,7 @@ $("file").onchange = async () => {
 };
 
 function busy(active) {
-  const action = mode === "jev" || mode === "agent";
+  const action = ["jev", "agent", "shell"].includes(mode);
   $("send").hidden = active || action;
   $("run").hidden = active || !action;
   $("stop").hidden = !active;
@@ -279,7 +285,9 @@ async function openSession(id, reload = false) {
       $("jobUrl").value = "";
       panel();
       clearBrowser();
-      setMode(attached && (config.repos.includes(attached) || (config.github && workspace.ref)) && next.turns.at(-1).mode === "agent" ? "agent" : "chat", false);
+      const last = next.turns.at(-1)?.mode;
+      const coding = attached && (config.repos.includes(attached) || (config.github && workspace.ref));
+      setMode(last === "shell" && !$("shell").hidden ? "shell" : last === "agent" && coding ? "agent" : "chat", false);
       picker(next.turns.at(-1)?.model || localStorage.model);
     } else if (mode === "agent") {
       setMode("agent", false);
@@ -336,7 +344,7 @@ $("prompt").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (!mobile.matches || e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     if (!current.running && !$("send").hidden) $("composer").requestSubmit();
-    else if (!current.running && mode === "agent") $("composer").requestSubmit($("run"));
+    else if (!current.running && ["agent", "shell"].includes(mode)) $("composer").requestSubmit($("run"));
   }
 };
 $("jobUrl").onkeydown = e => {
@@ -345,7 +353,7 @@ $("jobUrl").onkeydown = e => {
 $("composer").onsubmit = async e => {
   e.preventDefault();
   if (pending || current.running || !$("prompt").value.trim()) return;
-  if ((mode === "jev" || mode === "agent") && e.submitter !== $("run")) return;
+  if (["jev", "agent", "shell"].includes(mode) && e.submitter !== $("run")) return;
   const data = {id:current.id, model:$("model").value, prompt:$("prompt").value, mode,
                 url:$("jobUrl").value, repo:$("repo").value, ref:$("repo").selectedOptions[0]?.dataset.ref || ""};
   pending = true;
@@ -355,7 +363,7 @@ $("composer").onsubmit = async e => {
     $("prompt").value = "";
     $("jobUrl").value = "";
     drafts.delete(current.id);
-    if (data.mode !== "agent") setMode("chat", false);
+    if (!["agent", "shell"].includes(data.mode)) setMode("chat", false);
     openSession(id, true);
     await refresh();
   } catch (e) { toast(e.message); }
@@ -388,15 +396,15 @@ function render(t) {
   mark.src = "/mark.svg";
   mark.alt = "";
   heading.append(mark, node("span", t.name));
-  const label = {search:"SearXNG", jev:"Jev", agent:"OpenCode · " + t.repo}[t.mode];
+  const label = {search:"SearXNG", jev:"Jev", shell:"Mac shell", agent:"OpenCode · " + t.repo}[t.mode];
   if (label) heading.append(node("small", label));
   const answer = node("div", t.answer, "answer");
   box.append(node("div", t.prompt, "user"), heading, answer);
-  if (t.workspace) {
+  if (t.workspace || t.shell) {
     const log = node("details", undefined, "activity");
     const output = node("pre", t.activity || "");
     if (t.status) output.id = "liveLog";
-    log.open = !!t.status;
+    log.open = !!t.status || !!t.shell;
     log.append(node("summary", "Commands and tool activity"), output);
     answer.before(log);
   }
@@ -420,8 +428,14 @@ function render(t) {
     $("prompt").value = t.prompt;
     $("jobUrl").value = t.url || "";
     if (t.repo) $("repo").value = t.repo;
-    setMode(t.mode === "agent" && !config.repos.includes(t.repo) && !(config.github && t.ref) || t.mode === "jev" && !config.jev ? "chat" : t.mode);
+    const unavailable = (t.mode === "agent" && !config.repos.includes(t.repo) && !(config.github && t.ref)) ||
+      (t.mode === "jev" && !config.jev) || (t.mode === "shell" && $("shell").hidden);
+    setMode(unavailable ? "chat" : t.mode);
   }, true));
+  if (t.mode === "chat" && !$("shell").hidden) actions.append(button("Use Mac shell", "terminal", () => {
+    if (!$("prompt").value) $("prompt").value = t.prompt;
+    setMode("shell");
+  }));
   if (t.sources) actions.append(button(t.sources.length + (t.sources.length === 1 ? " source" : " sources"),
     "layers", () => { panel("sources"); sources([t]); }));
   if (t.changes) {
@@ -656,9 +670,29 @@ async function reviewGit(item, sid, notice = "") {
     const state = await post({action:"review"});
     if (!pane.isConnected) return;
     const {last, target, version, head, branch} = state;
-    status.textContent = notice || (last?.head === head ? (last.error ||
-      (last.pushed ? "Pushed " : "Committed ") + head.slice(0, 8)) : "");
-    pane.append(node("strong", target || "Local commit only"), node("code", branch));
+    const saved = last?.head === head && last.target === target;
+    const published = saved && last.pushed ? last.push_branch || last.branch : "";
+    status.textContent = notice || (saved ? last.error || (published ?
+      "Pushed " + head.slice(0, 8) + " to " + published : "Committed " + head.slice(0, 8)) : "");
+    pane.append(node("strong", target || "Local commit only"), node("small", "Local branch · " + branch));
+    const picker = node("select"), custom = node("input");
+    picker.setAttribute("aria-label", "Push to branch");
+    const preferred = (saved && !state.changed && !last.pushed && last.push_branch) || state.push_branch;
+    const refs = new Set([state.push_branch, ...state.branches, branch, preferred]);
+    for (const ref of refs) picker.add(new Option(ref, ref));
+    picker.add(new Option("New branch…", ""));
+    picker.value = preferred;
+    custom.hidden = true;
+    custom.placeholder = "New branch name";
+    custom.setAttribute("aria-label", custom.placeholder);
+    const selected = () => picker.value || custom.value.trim();
+    const note = node("small");
+    if (target && (state.changed || saved)) {
+      const label = node("label", "Push to");
+      label.append(picker);
+      pane.append(label, custom, note);
+      if (state.warning) pane.append(node("small", state.warning, "error"));
+    }
     if (last?.pushed && last.head === head && last.target === target) {
       const link = node("a", "Open commit on GitHub ↗");
       link.href = "https://github.com/" + target + "/commit/" + head;
@@ -671,23 +705,41 @@ async function reviewGit(item, sid, notice = "") {
     message.setAttribute("aria-label", "Commit message");
     message.maxLength = 4096;
     const actions = node("div", undefined, "row");
+    let pushButton;
+    function showDestination() {
+      custom.hidden = !!picker.value;
+      const ref = selected();
+      if (!pushButton) return;
+      pushButton.disabled = !ref || (!state.changed && ref === published);
+      note.textContent = !ref ? "Enter a branch name." :
+        !state.changed && ref === published ? "Already pushed to " + ref + "." :
+        !state.warning && !state.branches.includes(ref) ? "Creates " + ref + " on GitHub." :
+        "Push directly to " + ref + " on GitHub.";
+    }
+    picker.onchange = () => { showDestination(); if (!picker.value) custom.focus(); };
+    custom.oninput = showDestination;
     function action(label, type, primary) {
       const el = button(label, "branch", async () => {
         if (type !== "push" && !message.value.trim()) return message.focus();
-        refresh.disabled = message.disabled = true;
+        if (type !== "commit" && !selected()) return custom.focus();
+        refresh.disabled = message.disabled = picker.disabled = custom.disabled = true;
         for (const b of actions.children) b.disabled = true;
         status.textContent = type === "commit" ? "Committing…" : "Publishing to GitHub…";
         try {
-          const result = await post({action:type, version, target, message:message.value});
-          if (item.isConnected) reviewGit(item, sid, result.error ||
-            (result.pushed ? "Pushed " : "Committed ") + result.head.slice(0, 8));
+          const result = await post({action:type, version, target, message:message.value,
+                                     push_branch:selected() || state.push_branch});
+          if (item.isConnected) reviewGit(item, sid, result.error || (result.pushed ?
+            "Pushed " + result.head.slice(0, 8) + " to " + result.push_branch :
+            "Committed " + result.head.slice(0, 8)));
         } catch (e) {
           status.textContent = e.message;
-          refresh.disabled = message.disabled = false;
+          refresh.disabled = message.disabled = picker.disabled = custom.disabled = false;
           for (const b of actions.children) b.disabled = false;
+          showDestination();
         }
       });
       if (primary) el.className = "primary";
+      if (type !== "commit") pushButton = el;
       actions.append(el);
     }
     if (state.changed) {
@@ -699,11 +751,12 @@ async function reviewGit(item, sid, notice = "") {
       pane.append(actions, renderDiff(state.diff));
     } else {
       pane.append(node("small", "Working tree clean · " + head.slice(0, 8)));
-      if (target && last?.target === target && !last.pushed && last.head === head) {
+      if (target && saved) {
         action("Push to GitHub", "push", true);
         pane.append(actions);
       }
     }
+    showDestination();
   } catch (e) { status.textContent = e.message; }
 }
 connect();
