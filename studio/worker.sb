@@ -1,0 +1,23 @@
+;; Isolate guest code and its children from the user's home and other sessions.
+(version 1)
+(deny default)
+(allow process-fork process-exec sysctl-read mach-lookup file-read-metadata)
+(allow signal (target self) (target children))
+(allow file-read* file-map-executable
+  (require-all (require-not (subpath "/Users"))
+               (require-not (subpath "/Volumes"))
+               (require-not (subpath "/private/tmp"))
+               (require-not (subpath "/private/var/folders")))
+  (literal (param "CONFIG")) (subpath (param "RUNTIME"))
+  (subpath (param "GIT")) (subpath (param "WORK")) (subpath (param "SCRATCH")))
+(allow file-write* (subpath (param "WORK")) (subpath (param "SCRATCH"))
+  (literal "/dev/null") (literal "/dev/tty"))
+(deny file-write* (literal (param "DOTGIT")))
+(deny file-write-unlink (literal (param "WORK")) (literal (param "SCRATCH")))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:18947")
+  (remote ip "localhost:18946") (remote ip "localhost:8766"))
+(deny process-exec
+  (literal "/usr/bin/sudo") (literal "/usr/bin/su") (literal "/usr/bin/security")
+  (literal "/usr/bin/ssh") (literal "/usr/bin/osascript") (literal "/bin/launchctl"))
+(deny mach-lookup (global-name "com.apple.coreservices.appleevents"))

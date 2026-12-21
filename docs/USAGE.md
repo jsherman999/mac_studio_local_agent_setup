@@ -11,10 +11,15 @@ subnet share the same chats and enabled tools. **Web** searches
 with SearXNG for one turn. **Use Jev** opens a form for a separate browser job.
 Review the disclosure before running it. Chat alone uses local inference.
 
-For a login service use `make web-install` instead of the foreground command.
-For loopback only use `make web`. See [Studio](STUDIO.md) for session management,
-privacy, embedded pages and opt-in coding agents. The service is separate from
-`make all` and the Night Elves dashboard.
+For automatic startup on reboot, stop the foreground server and run
+`make web-boot`. Use `make web-install` for startup at login or `make web`
+for loopback only. Studio is separate from `make all` and Night Elves.
+
+To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
+Choose **Code in repo**, select a project and model, enter your task and
+choose **Run agent**. Check **Commands and tool activity** for the test run
+and **Changes** for the files and their location. Follow-ups keep editing
+the same worktree. Start a new session for another project.
 
 ## What is running
 
@@ -24,6 +29,13 @@ privacy, embedded pages and opt-in coding agents. The service is separate from
   128 GB Studio), so the GPU can hold both models.
 - Remote Login (Apple's launchd-managed `sshd`) listens on port 22, if you turned it on in
   System Settings > General > Sharing.
+
+**At boot (optional LaunchDaemon, your user)**
+
+- `make web-boot` installs `com.local-agent.studio` on loopback and one private
+  LAN address on port 8780. It replaces the login service. The page can load
+  before the model servers and SearXNG are ready. See [Studio](STUDIO.md)
+  for service checks and restart commands.
 
 **After login (LaunchAgents, your user)**
 
@@ -47,7 +59,9 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
 - The **`local-agent` MCP server** (`mcp_server/local_agent_mcp.py`). Claude Code, or
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
-- **OpenCode** runs when `local_agent_task` calls it (including an enabled Studio task) or when you run it yourself.
+- **OpenCode** runs on demand. MCP's `local_agent_task` creates a fresh worktree
+  per task. Studio runs a private OpenCode server per turn in a macOS sandbox
+  and reuses the same worktree for all coding turns in a session.
 
 **Checking and restarting**
 

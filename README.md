@@ -9,8 +9,8 @@ remains available.
 Claude Code can also delegate work through an MCP server. Local tools read files,
 analyze data and prepare compact results for the driver to check.
 
-Use [Studio in a browser](#chat-from-a-browser) for local chat, web search,
-Jev tasks and optional OpenCode worktrees from a laptop or phone on your LAN.
+Use [Studio in a browser](#chat-from-a-browser) on your LAN to chat, search the web,
+run Jev tasks, and edit and test local repositories from a laptop or phone.
 
 ![Studio opening screen with session history and local model picker](docs/studio.png)
 
@@ -64,9 +64,9 @@ flowchart LR
 | Qwen4 35B A3B | Night Elves routing, local review, research checks and vision or prose fallback, OpenCode titles | llama.cpp b13407, `127.0.0.1:18946` |
 | Inkling 2 Mini | Fast MCP requests and a limited trial for small edits with tests | erisinky Metal, `127.0.0.1:8766` |
 | SearXNG | Private metasearch with a JSON API | Podman, `127.0.0.1:8888` |
-| Studio web app | Saved sessions, streaming chat, browser, sources and code | Optional `make web` or `make web-lan`, port 8780 |
+| Studio web app | Saved chat, browser, repository edits, tests and diffs | Port 8780, `make web-lan` or `make web-boot` |
 | `local-agent` MCP server | 10 tools that wrap all of the above | `mcp_server/local_agent_mcp.py` |
-| OpenCode | Full local coding agent for `local_agent_task` | `~/.config/opencode/opencode.json` |
+| OpenCode | Local coding agent for MCP and Studio | MCP uses `~/.config/opencode/opencode.json`. Studio uses [the bundled configuration](config/opencode.json) |
 | Delegation policy | Tells Opus when to delegate and how to verify | `~/.claude/CLAUDE.md` (managed block) |
 | `local-delegate` subagent | Runs on Haiku and keeps tool chatter out of the main context | `~/.claude/agents/` |
 | Read hook | Blocks whole-file reads over 256 KB and points to local tools | `~/.claude/hooks/` |
@@ -130,15 +130,32 @@ a sign-in or access key. Choose a local model and send a prompt. The sidebar
 keeps sessions across devices.
 Open **Browser**, **Sources** or **Code** for a side view.
 
-Use `make web` for loopback only. For LAN access at login, stop the foreground
-server and run `make web-install`. These targets are optional. See the
-[Studio guide](docs/STUDIO.md) for setup, Jev, search, OpenCode and access controls.
+For automatic startup, stop the foreground server and run `make web-boot` as
+your Mac user. This uses sudo to install a LaunchDaemon that runs Studio under
+your account at boot. The model and search services still start at login.
+For login-only startup use `make web-install`. For loopback only use `make web`.
+
+### Edit and test a local repository
+
+After `make opencode`, set `STUDIO_REPOS` in
+`~/.config/local-agent/local-agent.env` to trusted Git checkouts under
+`LOCAL_AGENT_ALLOWED_ROOTS`, for example `STUDIO_REPOS=~/src/one:~/src/two`.
+Restart Studio and reload the page.
+
+1. Choose **Code in repo**, a repository and a local model.
+2. Describe the change and the checks you want. Select **Run agent**.
+3. Expand **Commands and tool activity** for commands, output and exit codes.
+   Open **Changes** for the diff, branch and path on the Mac.
+
+Follow-ups use the same Git worktree. Edits stay there uncommitted, leaving
+your original checkout alone. The [Studio guide](docs/STUDIO.md#code-in-repo)
+covers review, limits, service management and cleanup.
 
 **Every device on the selected subnet can read and delete chats and use enabled
-tools.** Use a trusted private network. HTTP traffic is unencrypted.
-**Web** sends the prompt to search
-engines through SearXNG. **Run Jev** may incur hosted charges. OpenCode command
-execution requires a separate list of approved repositories.
+tools, including running repository commands.** Use a trusted private network.
+HTTP traffic is unencrypted. Leave `STUDIO_REPOS` empty to disable the agent.
+**Web** sends the prompt to search engines through SearXNG. **Run Jev** may
+incur hosted charges.
 
 ## Connect Night Elves
 
@@ -376,18 +393,21 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 ```
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
 studio/                         local web app, agent integrations and browser assets
+studio/workspace.py             session worktrees, OpenCode command logs and Git diffs
+studio/worker.sb                macOS sandbox profile for repository tasks
 inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists
 claude/                         CLAUDE.md policy, subagent, Read hook + settings snippet
 scripts/studio_models.py        verified downloads of the Studio models and llama.cpp releases
 scripts/00..50-*.sh             phased, idempotent setup (repeat `make inkling` to rebuild just the fast worker)
-scripts/launchd/                start scripts the LaunchAgents run (loopback services)
+scripts/60-studio-boot.sh       install Studio as a user-owned process at boot
+scripts/launchd/                launchd start scripts for local services
 tools/local-tool                call any MCP tool from the shell (no Claude needed)
 tools/long-job                  goal-driven long job: looped headless Claude + local tools, state in files
 tools/model-trials/             speed, quality and multi-step agent benchmarks for comparing servers and models
 docs/USAGE.md                   what runs, and how to use it (Claude Code, CLI, OpenCode, API)
 docs/STUDIO.md                  LAN setup, tools, network access and session storage
-tests/test_studio.py            isolated web app tests with mocked services
+tests/test_studio.py            HTTP, tool, sandbox and worktree tests
 docs/model-trials-2026-11.md    oMLX and Inkling 2 Mini trial results
 tests/test_offline.py           mocked unit tests (no models needed)
 tests/test_inkling_server.py    inkling_server against a fake engine (no models needed)

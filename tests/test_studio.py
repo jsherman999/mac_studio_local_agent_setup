@@ -8,11 +8,12 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 from aiohttp.test_utils import TestClient, TestServer
@@ -28,6 +29,7 @@ os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_
                   SEARXNG_URL="http://127.0.0.1:8888")
 from studio import server
 from studio.server import agents
+from studio.workspace import Workspace, WorkerError, capture, event
 
 logging.disable(logging.INFO)
 
@@ -164,16 +166,92 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.completed(url))["error"], "Stopped")
         self.assertEqual(self.calls[-1].url.path, "/v1/jobs/job-1/cancel")
 
-    async def test_relic_and_worker(self):
+    async def test_relic(self):
         turn = dict(prompt="Hi", model="relic-y2k", mode="chat", answer="")
         await agents.generate(self.backend, {"relic": True, "url": agents.RELIC, "name": "Relic"}, [], turn)
         self.assertEqual(turn["answer"], "Relic")
         self.assertNotIn("Authorization", self.calls[0].headers)
-        worker = AsyncMock(return_value="exit=0 worktree")
-        with patch.object(agents.agent, "local_agent_task", worker):
-            await agents.run(self.backend, {"worker": "studio-nano/mistral-5-nano"}, [],
-                             dict(mode="agent", repo="example", prompt="Add tests"), {"example": "/example"})
-        worker.assert_awaited_once_with(task="Add tests", repo_path="/example", model="studio-nano/mistral-5-nano")
+
+    async def test_repo_list(self):
+        root = self.path.resolve()
+        one = root / "one"
+        (one / ".git").mkdir(parents=True)
+        two = root / "elsewhere" / "one"
+        (two / ".git").mkdir(parents=True)
+        with patch.object(agents.agent, "_check_allowed", side_effect=lambda path: path.resolve()), \
+             patch.dict(os.environ, STUDIO_REPOS=f"{one}:{root / 'missing'}"):
+            self.assertEqual(agents.repositories(), {"one": str(one)})
+            os.environ["STUDIO_REPOS"] = f"{one}:{two}"
+            with self.assertRaises(ValueError):
+                agents.repositories()
+
+    async def test_agent_api(self):
+        directory = self.path.resolve()
+        with patch.object(agents, "repositories", return_value={"one": "/one", "two": "/two"}):
+            app = TestClient(TestServer(server.application(directory)))
+            await app.start_server()
+            self.addAsyncCleanup(app.close)
+        runs = []
+
+        async def fake(workspace, model, turn):
+            runs.append((workspace.repo, workspace.work, model))
+            turn.update(answer="Done", activity="$ test  [exit 0]", changes=" M example.py")
+
+        request = dict(mode="agent", repo="one", model=self.model, prompt="Test", workspace="/other")
+        with patch.object(Workspace, "run", fake):
+            for _ in range(2):
+                response = await app.post("/api/turn", json=request)
+                self.assertEqual(response.status, 202)
+                request["id"] = (await response.json())["id"]
+                url = "/api/sessions/" + request["id"]
+                await (await app.get(url + "/stream")).read()
+                turn = (await (await app.get(url)).json())["turns"][-1]
+                self.assertEqual(turn["workspace"], request["id"])
+                self.assertEqual(turn["changes"], " M example.py")
+            self.assertEqual(runs[0], runs[1])
+            self.assertTrue(runs[0][1].is_relative_to(directory))
+            self.assertEqual(runs[0][2], "studio-nano/mistral-5-nano")
+            request["repo"] = "two"
+            self.assertEqual((await app.post("/api/turn", json=request)).status, 409)
+            request["repo"] = "../../example"
+            self.assertEqual((await app.post("/api/turn", json=request)).status, 403)
+
+    async def test_events(self):
+        turn = dict(workdir="/work")
+        state = {"status": "completed", "input": {"command": "make test"},
+                 "metadata": {"metadata": {"exit": 2}}, "output": "failed"}
+        event(turn, {"type": "tool_use", "part": {"tool": "shell", "state": state}}, {})
+        self.assertIn("make test  [exit 2]", turn["activity"])
+        self.assertIn("failed", turn["activity"])
+        with self.assertRaises(WorkerError):
+            event(turn, {"type": "error", "error": {"message": "Model offline"}}, {})
+        with self.assertRaises(WorkerError):
+            Workspace(self.path, self.path, "../../untrusted")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS sandbox")
+    async def test_sandbox_and_diff(self):
+        root = self.path.resolve()
+        repo = root / "sample"
+        repo.mkdir()
+        (repo / "file").write_text("old\n")
+        for args in (["init", "-q"], ["add", "file"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial"]):
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True)
+        job = Workspace(root, repo, "ab" * 16)
+        await job.prepare()
+        rc, out = await capture([*job.sandbox(), "/bin/bash", "-c",
+                                 "echo new > file && echo hello > added && ! touch ../escape && "
+                                 "! touch .git && ! touch \"$1/.git/escape\" && ! cat \"$1/file\"",
+                                 "test-worker", str(repo)],
+                                job.work, job.env)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse((job.base / "escape").exists())
+        self.assertFalse((repo / ".git" / "escape").exists())
+        self.assertEqual((repo / "file").read_text(), "old\n")
+        await job.prepare()
+        diff = await job.changes()
+        self.assertIn("+new", diff)
+        self.assertIn("+hello", diff)
 
 
 if __name__ == "__main__":

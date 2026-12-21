@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from mcp_server import local_agent_mcp as agent
+from studio.workspace import Workspace, WorkerError
 
 CFG = agent.CFG
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,10 +58,12 @@ def jev_url(url):
 def repositories():
     paths = {}
     for entry in os.getenv("STUDIO_REPOS", "").split(":"):
-        if entry:
-            path = agent._check_allowed(Path(entry))
-            if not (path / ".git").is_dir() or path.name in paths:
-                raise ValueError("STUDIO_REPOS needs unique Git checkout names under allowed roots.")
+        if entry.strip():
+            path = agent._check_allowed(Path(entry.strip()))
+            if not (path / ".git").is_dir() or (path / ".git").is_symlink():
+                continue  # A moved checkout should not stop chat or the other projects.
+            if path.name in paths:
+                raise ValueError("STUDIO_REPOS needs unique Git checkout names.")
             paths[path.name] = str(path)
     return paths
 
@@ -233,15 +236,14 @@ async def generate(client, model, history, turn):
         turn["error"] = "Output limit reached. The response is incomplete."
 
 
-async def run(client, model, history, turn, repos):
+async def run(client, model, history, turn, repos, directory):
     mode = turn["mode"]
     if mode == "agent":
-        turn["status"] = "Running OpenCode in a new worktree"
-        result = await agent.local_agent_task(task=turn["prompt"], repo_path=repos[turn["repo"]],
-                                              model=model["worker"])
-        turn["answer"] = result
-        if not result.startswith("exit=0 "):
-            raise Failure("OpenCode did not finish successfully. Review the output.")
+        workspace = Workspace(directory, repos[turn["repo"]], turn["workspace"])
+        try:
+            await workspace.run(model["worker"], turn)
+        except WorkerError as exc:
+            raise Failure(str(exc)) from exc
         return
     if mode == "search":
         await search(client, turn)

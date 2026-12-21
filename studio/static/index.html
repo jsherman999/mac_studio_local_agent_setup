@@ -44,7 +44,7 @@
               <div id="modeBar" hidden>
                 <div class="row"><strong id="modeTitle"></strong><button id="run" type="submit" class="primary" hidden></button><button class="icon" id="reset" title="Return to chat" type="button" data-icon="x"></button></div>
                 <input id="jobUrl" type="url" placeholder="https://example.com" aria-label="Jev starting URL" hidden>
-                <select id="repo" aria-label="Repository" hidden></select>
+                <select id="repo" aria-label="Repository" hidden><option value="">Choose a local repository…</option></select>
                 <small id="hint"></small>
               </div>
               <textarea id="prompt" rows="2" maxlength="60000" placeholder="Ask anything, or describe a task…" aria-label="Prompt" required></textarea>
@@ -62,10 +62,10 @@
               </div>
             </form>
             <div id="quick">
+              <button id="agent" hidden><i data-icon="terminal"></i>Code in repo</button>
               <button id="write"><i data-icon="code"></i>Write code</button>
               <button id="search"><i data-icon="search"></i>Search the web</button>
               <button id="jev"><i data-icon="pointer"></i>Use Jev</button>
-              <button id="agent"><i data-icon="terminal"></i>OpenCode</button>
             </div>
           </div>
         </section>

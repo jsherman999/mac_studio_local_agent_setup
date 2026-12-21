@@ -1,6 +1,6 @@
 # Studio on a trusted LAN
 
-Studio is a shared chat app for the local model stack. Open the same session
+Studio is a shared chat and coding app for the local model stack. Open the same session
 on a phone and computer without signing in. It has its own history and
 doesn't import Claude, Codex, OpenCode or Night Elves conversations.
 
@@ -16,15 +16,24 @@ build, account or hosted chat key is required. Run commands from the checkout.
 |---|---|
 | `make web` | Foreground on [127.0.0.1:8780](http://127.0.0.1:8780) |
 | `make web-lan` | Foreground on loopback and one private LAN address |
+| `make web-boot` | Install and start the LAN LaunchDaemon now and at every boot, running as your user |
 | `make web-install` | Start the LAN LaunchAgent now and at user login |
 | `make test` | Run the offline suite, including mock model, Jev, SearXNG and HTTP tests |
 
-Choose one server command. Stop a foreground server with Control-C before
-installing the LaunchAgent. The login service needs the checkout to stay in
-place. To find its URLs and check its state, run
+Choose one server command. Stop a foreground server with Control-C first.
+Run `make web-boot` as the Mac user who owns the checkout. The installer
+primes the offline Python environment, uses sudo to install the system
+plist and moves an existing Studio login plist into the log directory.
+Keep the checkout and the user's home in place. Re-run the installer if
+you move the checkout or change the app's Python dependencies.
+
+The boot service runs under your account and launchd restarts it if it exits.
+It retries while waiting for a private LAN address. The local models and
+search still start at user login. If a service comes up later, reload Studio
+to refresh the model list. To check the boot service and find its addresses, run
 
 ```bash
-launchctl print "gui/$(id -u)/com.local-agent.studio" | head
+launchctl print system/com.local-agent.studio | head
 lsof -nP -iTCP:8780 -sTCP:LISTEN
 tail -n 10 ~/Library/Logs/local-agent-mcp/studio.log
 ```
@@ -81,7 +90,7 @@ Nano and Qwen stream text. Inkling returns its answer in one chunk.
 
 On the Studio profile, `STUDIO_DISCOVER=1` also checks LM Studio's
 `/api/v1/models` on port 1234 for language models and recognizes the optional
-Relic Y2K 20B service on port 1999 by its health response at startup. Relic
+Relic Y2K 20B service on port 1999 by its health response on page load. Relic
 uses its own streaming chat format. Set `STUDIO_DISCOVER=0` to skip both
 probes. Loading additional models may cause memory pressure. Discovery
 doesn't install models or test generation. The server records model, token
@@ -117,27 +126,80 @@ The default `STUDIO_JEV_URL` is `http://127.0.0.1:8776`. Set
 `STUDIO_JEV_URL=` to hide Jev. If the service requires authentication, set
 `JEV_API_TOKEN` privately on the Mac. Never include it in a prompt or URL.
 
-### Optional OpenCode
+### Code in repo
 
-Chat can draft code without executing anything. To enable **Run OpenCode**,
-install OpenCode with `make opencode`, review its local providers and
-permissions, and add an explicit list of trusted checkouts to the environment
-file. For example, replace the sample names with existing repositories.
+**Anyone on the selected subnet can ask the agent to read project files,
+edit worktrees and run commands.** Only enable this on a trusted LAN with
+trusted repositories. Files, Git history and tool output can contain secrets.
+Keep `STUDIO_REPOS` empty for chat without repository access.
 
-```ini
-STUDIO_REPOS=~/src/one:~/src/two
+1. On the Mac, install OpenCode v2 with `make opencode`. Studio uses
+   [the bundled providers and rules](../config/opencode.json) and requires
+   macOS `sandbox-exec`.
+2. Edit `~/.config/local-agent/local-agent.env` to list the checkouts you
+   want to offer. Use distinct folder names inside `LOCAL_AGENT_ALLOWED_ROOTS`.
+   Each checkout needs a real `.git` directory and at least one commit.
+   Replace these example paths with local repositories.
+
+   ```ini
+   STUDIO_REPOS=~/src/one:~/src/two
+   ```
+
+3. [Restart Studio](#access-and-maintenance) and reload the page. Choose
+   **Code in repo** on a new session or from the tools menu under the prompt.
+   Select a repository and a model. The default Studio profile offers Mistral
+   5 Nano, Qwen4 35B A3B and Inkling 2 Mini for coding.
+4. Describe the change and how to test it. For example, try “Fix the addition
+   bug in mathlib.py, run python3 check.py and report the result.” Choose
+   **Run agent**. Expand **Commands and tool activity** to check the commands,
+   exit codes when available and recent output. **Stop** can leave partial edits.
+5. Select **Changes** to see a snapshot of Git status and the cumulative diff
+   at the end of the turn. **Copy path** gives the checkout location on the Mac.
+
+![Studio showing a real test run and the resulting Git diff](studio-agent.png)
+
+#### Where edits go
+
+The first coding task creates a Git worktree from the selected repository's
+local `HEAD` on a new branch named `studio/<first 12 characters of session ID>`.
+Uncommitted changes, ignored files and installed dependencies in the original
+checkout are absent. Studio stores the worktree at
+`~/.local/share/local-agent/studio/worktrees/<session ID>/checkout`.
+
+Continue the same conversation to keep the edits and OpenCode history.
+Use **New session** for a fresh worktree or another repository. Returning
+to chat leaves the worktree in place. Studio does not commit or push edits.
+Use the path copied from **Changes** in Terminal to inspect the complete result.
+
+```bash
+cd "/path/copied/from/Changes"
+git status --short
+git diff HEAD
 ```
 
-Each checkout must have a distinct name, a `.git` directory and a resolved
-path inside `LOCAL_AGENT_ALLOWED_ROOTS`. Only matching Studio providers are
-offered in this mode. Each task calls `local_agent_task` in a new worktree
-and branch. Include test instructions in the prompt. The result shows the
-worktree path, status, diff summary and agent output. Review the actual changes
-on the Mac. Deleting a chat does not remove worktrees or Jev jobs.
+Review new files separately since Git omits untracked files from the diff.
+Commit the changes you want in this checkout, then merge or cherry-pick the
+commit into your target branch as usual. Deleting a session keeps the
+worktree, its branch, OpenCode state and any Jev jobs. To retire a finished
+worktree, save your work and run `git worktree list` in the original repo,
+then `git worktree remove "/path/copied/from/Changes"` for that clean checkout.
+Only remove a worktree once you no longer need to continue its session.
 
-**Any device on the selected subnet can run these tasks when enabled.** A worktree isolates
-edits but doesn't confine programs or file access. OpenCode runs with your
-Mac account's privileges. Keep `STUDIO_REPOS` empty to disable it.
+#### Execution limits
+
+- Studio launches a private OpenCode server for each run, with a per-session
+  home and a [macOS sandbox profile](../studio/worker.sb). Commands run
+  automatically within those limits. They can write the checkout and the
+  session's scratch files. Git metadata is read-only to the worker.
+- Worker network connections are limited to local model ports. Tests that
+  download dependencies or need other services can fail. Review the command
+  output before relying on the answer. Each OpenCode run has a 20-minute limit.
+- The activity log keeps the last 20,000 characters, with up to 4,000 from
+  each command's output. Diff previews show up to 30,000 characters and
+  include up to 12 small new files. Check the checkout for the full changes.
+- The sandbox reduces access to other files and services. It cannot make
+  arbitrary code safe. Use a separate machine or VM for untrusted clients
+  or projects.
 
 ## Access and maintenance
 
@@ -147,18 +209,34 @@ Mac account's privileges. Keep `STUDIO_REPOS` empty to disable it.
   public Wi-Fi, port forwarding and public tunnels.
 - The Mac stores plaintext chats in
   `~/.local/share/local-agent/studio/sessions.sqlite3`. The database contains
-  prompts, responses and source excerpts. Protect backups. For access only
-  on the Mac, stop the LAN service and use `make web`.
+  prompts, responses, source excerpts, command logs and diff previews. Protect
+  backups. For access only on the Mac, stop the LAN service and use `make web`.
 - If the address changes, restart the service. If a phone cannot connect,
   check the subnet, Wi-Fi client isolation and the Mac firewall. The page
   should open directly and `curl -fsS http://127.0.0.1:8780/api/config`
   should return the model list without credentials.
 
-```bash
-# Restart after config or address changes
-launchctl kickstart -k "gui/$(id -u)/com.local-agent.studio"
+Restart the installed service while idle after config or address changes.
+Use the command matching the installation method.
 
-# Stop the login service and retire its plist while preserving chats
+```bash
+# Boot service (make web-boot)
+sudo launchctl kickstart -k system/com.local-agent.studio
+
+# Login service (make web-install)
+launchctl print "gui/$(id -u)/com.local-agent.studio" | head
+launchctl kickstart -k "gui/$(id -u)/com.local-agent.studio"
+```
+
+To uninstall automatic startup, use only the pair for the installed service.
+These commands preserve chats and worktrees.
+
+```bash
+# Boot service
+sudo launchctl bootout system/com.local-agent.studio
+sudo mv /Library/LaunchDaemons/com.local-agent.studio.plist /Library/com.local-agent.studio.plist.disabled
+
+# Login service
 launchctl bootout "gui/$(id -u)/com.local-agent.studio"
 mv ~/Library/LaunchAgents/com.local-agent.studio.plist ~/.local/share/local-agent/studio/
 ```

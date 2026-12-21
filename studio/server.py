@@ -86,6 +86,7 @@ async def body(request):
 
 class Studio:
     def __init__(self, directory):
+        self.directory = directory.resolve()
         self.db = sqlite3.connect(directory / "sessions.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -105,7 +106,7 @@ class Studio:
     async def start(self, app):
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(agents.CFG.request_timeout, connect=5),
                                         trust_env=False)
-        self.models = await agents.discover(self.client)
+        self.models = agents.configured_models()
 
     async def close(self, app):
         tasks = [task for task, _ in self.active.values()]
@@ -116,6 +117,8 @@ class Studio:
         self.db.close()
 
     async def config(self, request):
+        # At boot the web daemon can start before the user's local model servers.
+        self.models = await agents.discover(self.client)
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
@@ -141,7 +144,7 @@ class Studio:
         info = self.session(sid)
         turns = self.history(sid)
         for turn in turns:
-            if turn["mode"] != "agent":
+            if turn["mode"] != "agent" or turn.get("workspace"):
                 turn["html"] = MD.render(turn["answer"])
         if sid in self.active:
             turns[-1] = self.active[sid][1]
@@ -192,6 +195,11 @@ class Studio:
             sid = secrets.token_hex(16)
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (sid, " ".join(prompt.split())[:64], time.time()))
         history = self.history(sid)
+        if mode == "agent":
+            attached = next((t["repo"] for t in history if t.get("workspace")), None)
+            if attached and attached != turn["repo"]:
+                raise web.HTTPConflict(text="Start a new session to work in another repository.")
+            turn["workspace"] = sid
         # Persist the prompt before starting work. Never replay a tool on restart.
         saved = dict(turn, error="Interrupted by a server restart. Check any tool job before retrying.")
         saved.pop("status")
@@ -205,7 +213,7 @@ class Studio:
 
     async def execute(self, model, history, turn):
         async with self.queue:
-            await agents.run(self.client, model, history, turn, self.repos)
+            await agents.run(self.client, model, history, turn, self.repos, self.directory)
 
     def finish(self, sid, row, turn, task):
         if task.cancelled():
@@ -233,7 +241,8 @@ class Studio:
         last = ""
         while sid in self.active:
             turn = self.active[sid][1]
-            line = json.dumps({"answer": turn["answer"], "status": turn["status"]})
+            line = json.dumps({"answer": turn["answer"], "status": turn["status"],
+                               "activity": turn.get("activity", "")})
             if line != last:
                 await response.write((line + "\n").encode())
                 last = line

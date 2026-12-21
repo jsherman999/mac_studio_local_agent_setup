@@ -100,6 +100,15 @@ header { padding: 0 22px 0 28px; height: 62px; flex: none; border-bottom: 1px so
 #send svg { width: 21px; height: 21px }
 #modeBar { background: var(--side); border-radius: 12px; padding: 6px 12px 12px; margin-bottom: 6px }
 #modeBar input, #modeBar select { background: var(--paper); margin: 6px 0 }
+#modeBar select:disabled { opacity: 1; color: var(--ink) }
+.activity { margin: 10px 0; color: var(--dim); font-size: 13px }
+.activity summary { cursor: pointer; padding: 4px 0 }
+.activity pre { max-height: 25dvh; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px }
+.diff .addition { color: #158056; background: #21ae7212 }
+.diff .deletion { color: var(--red); background: #c2383412 }
+.dark .diff .addition { color: #81dba7 }
+.byline, .actions { flex-wrap: wrap; overflow-wrap: anywhere }
+.status { overflow-wrap: anywhere }
 #quick { justify-content: center; gap: 10px; margin-top: 21px; flex-wrap: wrap }
 #quick button { padding: 8px 14px; border: 1px solid var(--line); color: var(--dim); font-size: 13px; border-radius: 20px; white-space: nowrap }
 #quick button:hover { border-color: var(--edge); background: var(--side); color: var(--ink) }

@@ -81,6 +81,7 @@ async function connect() {
   try {
     config = await api("config");
     $("agent").hidden = !config.repos.length;
+    $("write").hidden = !!config.repos.length;
     $("jev").hidden = $("browseJev").hidden = !config.jev;
     for (const repo of config.repos) $("repo").add(new Option(repo));
     await refresh();
@@ -191,22 +192,27 @@ function setMode(next, focus = true) {
   mode = next;
   picker();
   $("modeBar").hidden = mode === "chat";
-  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"OpenCode task"}[mode] || "";
+  $("modeTitle").textContent = {search:"Web search", jev:"Jev browser task", agent:"Repository agent"}[mode] || "";
   $("hint").textContent = {
     search:"Your prompt goes to SearXNG and its search engines. Only the current prompt is sent.",
     jev:"Jev can interact with sites. Page content and your goal may go to hosted providers and incur charges.",
-    agent:"Runs commands in a new Git worktree on the Mac. Only this prompt goes to OpenCode."
+    agent:$("repo").disabled ? "Continuing in this session’s worktree. Start a new session to switch repos."
+                             : "OpenCode edits files and runs tests in a separate worktree from the latest commit."
   }[mode] || "";
   $("jobUrl").hidden = mode !== "jev";
   $("jobUrl").required = mode === "jev";
   $("repo").hidden = mode !== "agent";
+  $("repo").required = mode === "agent";
   $("attach").disabled = mode !== "chat";
   $("web").setAttribute("aria-pressed", mode === "search");
   $("prompt").placeholder = {chat:"Ask anything, or describe a task…", search:"What should I search for?",
     jev:"Describe what Jev should do on the page…", agent:"Describe the change and how to test it…"}[mode];
-  $("run").textContent = mode === "jev" ? "Run Jev" : "Run OpenCode";
+  $("run").textContent = mode === "jev" ? "Run Jev" : "Run agent";
   busy(!!current.running);
-  if (focus) (mode === "jev" && !$("jobUrl").value ? $("jobUrl") : $("prompt")).focus();
+  if (focus) {
+    if (mode === "agent" && !$("repo").value) $("repo").focus();
+    else (mode === "jev" && !$("jobUrl").value ? $("jobUrl") : $("prompt")).focus();
+  }
 }
 $("reset").onclick = () => setMode("chat");
 $("web").onclick = () => setMode(mode === "search" ? "chat" : "search");
@@ -221,7 +227,7 @@ $("tools").onclick = () => {
   const pick = name => () => { dismiss(); setMode(name); };
   const items = [button("Chat", "chat", pick("chat")), button("Web search", "globe", pick("search"))];
   if (config.jev) items.push(button("Jev browser task", "pointer", pick("jev")));
-  if (config.repos.length) items.push(button("OpenCode task", "terminal", pick("agent")));
+  if (config.repos.length) items.push(button("Code in repo", "terminal", pick("agent")));
   modal("Tools", ...items);
 };
 $("attach").onclick = () => $("file").click();
@@ -256,14 +262,19 @@ async function openSession(id, reload = false) {
   try {
     const next = id ? await api("sessions/" + id, "GET", null, signal) : {id, title:"New session", turns:[]};
     if (signal.aborted) return;
+    const attached = next.turns.find(t => t.workspace)?.repo;
+    $("repo").disabled = !!attached;
+    if (attached || !reload) $("repo").value = attached || "";
     if (!reload) {
       drafts.set(current.id, $("prompt").value);
       $("prompt").value = drafts.get(id) || "";
       $("jobUrl").value = "";
       panel();
       clearBrowser();
-      setMode("chat", false);
+      setMode(attached && config.repos.includes(attached) && next.turns.at(-1).mode === "agent" ? "agent" : "chat", false);
       picker(next.turns.at(-1)?.model || localStorage.model);
+    } else if (mode === "agent") {
+      setMode("agent", false);
     }
     current = next;
     sessionStorage.session = id;
@@ -301,6 +312,10 @@ async function follow(id, signal) {
       const box = $("scroll");
       const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
       $("live").textContent = update.answer;
+      if ($("liveLog")) {
+        $("liveLog").textContent = update.activity;
+        $("liveLog").scrollTop = $("liveLog").scrollHeight;
+      }
       $("status").textContent = update.status + "…";
       if (pinned) bottom();
     }
@@ -313,6 +328,7 @@ $("prompt").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (!mobile.matches || e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     if (!current.running && !$("send").hidden) $("composer").requestSubmit();
+    else if (!current.running && mode === "agent") $("composer").requestSubmit($("run"));
   }
 };
 $("jobUrl").onkeydown = e => {
@@ -331,7 +347,7 @@ $("composer").onsubmit = async e => {
     $("prompt").value = "";
     $("jobUrl").value = "";
     drafts.delete(current.id);
-    setMode("chat", false);
+    if (data.mode !== "agent") setMode("chat", false);
     openSession(id, true);
     await refresh();
   } catch (e) { toast(e.message); }
@@ -368,6 +384,14 @@ function render(t) {
   if (label) heading.append(node("small", label));
   const answer = node("div", t.answer, "answer");
   box.append(node("div", t.prompt, "user"), heading, answer);
+  if (t.workspace) {
+    const log = node("details", undefined, "activity");
+    const output = node("pre", t.activity || "");
+    if (t.status) output.id = "liveLog";
+    log.open = !!t.status;
+    log.append(node("summary", "Commands and tool activity"), output);
+    answer.before(log);
+  }
   if (t.url) heading.after(node("small", t.url + (t.job ? " · Jev " + t.job : ""), "job"));
   if (t.status) {
     answer.id = "live";
@@ -378,7 +402,7 @@ function render(t) {
     box.append(status);
     return;
   }
-  if (t.mode === "agent") answer.replaceChildren(node("pre", t.answer));
+  if (t.mode === "agent" && !t.workspace) answer.replaceChildren(node("pre", t.answer));
   // Server-rendered Markdown only. Raw HTML and images are disabled.
   else if (t.html) answer.innerHTML = t.html;
   if (t.error) box.append(node("div", t.error, "error"));
@@ -392,7 +416,8 @@ function render(t) {
   }, true));
   if (t.sources) actions.append(button(t.sources.length + (t.sources.length === 1 ? " source" : " sources"),
     "layers", () => { panel("sources"); sources([t]); }));
-  if (answer.querySelector("pre")) actions.append(button("View code", "code", () => panel("code"), true));
+  if (t.changes) actions.append(button("Changes", "code", () => { panel("code"); code(t); }));
+  else if (answer.querySelector("pre")) actions.append(button("View code", "code", () => panel("code"), true));
   if (t.seconds != null) actions.append(node("span", t.seconds + "s" + (t.tokens ? " · " + t.tokens + " tokens" : "")));
   box.append(actions);
 }
@@ -443,10 +468,23 @@ function sources(turns = [...current.turns].reverse()) {
   if (!box.childElementCount) blank("sources", "layers", "No sources yet", "Search the web or run a Jev task to collect sources here.");
   box.scrollTop = 0;
 }
-function code() {
+function code(turn = [...current.turns].reverse().find(t => t.changes)) {
   const box = $("code");
   box.replaceChildren();
-  for (const pre of [...$("messages").querySelectorAll("pre")].reverse()) {
+  if (turn) {
+    const item = node("div", undefined, "snippet");
+    const row = node("div", undefined, "row");
+    row.append(node("strong", turn.repo), button("Copy path", "copy", () => copy(turn.workdir)));
+    const patch = node("pre", undefined, "diff");
+    for (const line of turn.changes.split("\n")) {
+      const kind = line.startsWith("+") ? "addition" : line.startsWith("-") ? "deletion" : "";
+      patch.append(node("span", line + "\n", kind));
+    }
+    item.append(row, node("code", turn.branch), node("p", turn.workdir, "muted"), patch);
+    box.append(item);
+    box.scrollTop = 0;
+  }
+  for (const pre of [...$("messages").querySelectorAll(".answer pre")].reverse()) {
     const item = node("div", undefined, "snippet");
     const row = node("div", undefined, "row");
     const name = pre.querySelector("code")?.className.replace(/^language-/, "") || "Plain text";
