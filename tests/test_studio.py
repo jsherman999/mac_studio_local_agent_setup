@@ -5,11 +5,13 @@
 # ///
 """Exercise the web harness with an isolated database and mock local services."""
 import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
 import os
 import pwd
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +34,7 @@ os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_
                   LOCAL_MODEL_FAST="inkling-2-mini-metal", LOCAL_LLM_BASE_URL_FAST="http://127.0.0.1:8766/v1",
                   SEARXNG_URL="http://127.0.0.1:8888")
 from studio import server
+from studio.background import Background, BackgroundWait
 from studio.server import agents
 from studio.github import GitHub, GitError, origin_name
 from studio.workspace import Workspace, WorkerError, capture, event
@@ -161,6 +165,116 @@ class TestLocalCode(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await (await self.web.get(url)).json())["running"])
         self.assertEqual((await self.web.post(url + "/stop")).status, 200)
         self.assertEqual((await self.completed(url))["error"], "Stopped")
+
+    @unittest.skipUnless(shutil.which("node"), "browser stream regression needs Node.js")
+    def test_browser_keepalives(self):
+        subprocess.run(["node", "tests/test_studio_stream.js"], cwd=ROOT, check=True)
+
+    def test_background_wait_needs_a_final_reply_and_explicit_shell(self):
+        wait = BackgroundWait("session", {"existing"})
+
+        def observe(kind, **kw):
+            return wait.observe(dict(type=kind, sessionID="session", **kw), "reply")
+
+        shell = {"kind": "shell", "id": "existing"}
+        observe("text", part={"text": "Progress"})
+        observe("step_finish", part={"reason": "tool-calls"})
+        self.assertIsNone(observe("background_wait", jobs=[shell]))
+        observe("step_start")
+        observe("step_finish", part={"reason": "stop"})
+        self.assertIsNone(observe("background_wait", jobs=[shell]))
+        observe("step_start")
+        observe("text", part={"text": "Finished"})
+        observe("step_finish", part={"reason": "stop"})
+        self.assertIsNone(observe("background_wait", jobs=[shell, {"kind": "subagent", "id": "agent"}]))
+        self.assertIsNone(observe("background_wait", jobs=[{"kind": "shell", "id": "auto"}]))
+        self.assertIsNone(observe("background_wait", jobs=[]))
+        self.assertEqual(observe("background_wait", jobs=[shell]), {"existing"})
+
+    async def test_background_exit_cannot_start_another_model_turn(self):
+        prompts = []
+
+        async def model(request):
+            prompts.append(await request.json())
+            return web.Response(text="data: [DONE]\n\n", content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", model)
+        async with TestServer(app) as upstream, contextlib.AsyncExitStack() as stack:
+            config = {"providers": {"local": {"settings": {"baseURL": str(upstream.make_url("/v1"))}}}}
+            env = {"OPENCODE_CONFIG_CONTENT": json.dumps(config)}
+            worker = Background({}, ("session", False), stack)
+            await worker.configure(env)
+            settings = json.loads(env["OPENCODE_CONFIG_CONTENT"])["providers"]["local"]["settings"]
+            url = settings["baseURL"] + "/chat/completions"
+            async with worker.client.post(url, json={"prompt": "start"}) as response:
+                self.assertEqual(await response.text(), "data: [DONE]\n\n")
+            worker.busy = False
+            async with worker.client.post(url, json={"prompt": "job exited"}) as response:
+                self.assertEqual(response.status, 400)
+            worker.begin()
+            async with worker.client.post(url, json={"prompt": "follow up"}) as response:
+                self.assertEqual(response.status, 200)
+        self.assertEqual(prompts, [{"prompt": "start"}, {"prompt": "follow up"}])
+
+    async def test_background_service_releases_queue_and_accepts_followups(self):
+        root = self.path.resolve()
+        fake = root / "fake-worker"
+        fake.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1] == "serve":
+    Path("pid").write_text(str(os.getpid()))
+    print("listening on http://127.0.0.1:1", flush=True)
+    time.sleep(30)
+else:
+    sid = sys.argv[sys.argv.index("--session") + 1]
+    def send(kind, **data):
+        print(json.dumps(dict(type=kind, sessionID=sid, **data)), flush=True)
+    if sys.argv[-1].endswith("start service"):
+        send("tool_use", part=dict(tool="shell", state=dict(input=dict(background=True),
+             metadata=dict(metadata=dict(shellID="service")))))
+        send("step_start")
+        send("text", part=dict(text="Ready"))
+        send("step_finish", part=dict(reason="stop"))
+        send("background_wait", jobs=[dict(kind="shell", id="service")])
+        time.sleep(30)
+    else:
+        send("text", part=dict(text="Follow-up"))
+""")
+        fake.chmod(0o700)
+        user = type("User", (), dict(pw_dir=str(root), pw_name="test", pw_shell="/bin/sh"))
+        with (patch.dict(os.environ, STUDIO_SHELL="full"), patch("studio.workspace.shutil.which", return_value=str(fake)),
+              patch.object(os, "geteuid", return_value=501), patch.object(pwd, "getpwuid", return_value=user)):
+            async with TestClient(TestServer(server.application(root))) as app:
+                async def prompt(text, sid=""):
+                    data = dict(model=self.model, prompt=text, id=sid)
+                    reply = await app.post("/api/turn", json=data)
+                    sid = (await reply.json())["id"]
+                    url = "/api/sessions/" + sid
+                    stream = await app.get(url + "/stream")
+                    await asyncio.wait_for(stream.read(), 4)
+                    return await (await app.get(url)).json()
+
+                first = await prompt("start service")
+                self.assertFalse(first["running"])
+                self.assertEqual(first["turns"][-1]["answer"], "Ready")
+                pid = int((root / "pid").read_text())
+                os.kill(pid, 0)
+                sid = first["id"]
+                url = "/api/sessions/" + sid
+                self.assertEqual((await app.delete(url)).status, 409)
+                again = await prompt("check", sid)
+                self.assertEqual(again["turns"][-1]["answer"], "Follow-up")
+                self.assertEqual(int((root / "pid").read_text()), pid)
+                self.assertEqual((await prompt("another chat"))["turns"][-1]["answer"], "Follow-up")
+                stale = await app.post(url + "/background", json={"stop": first["background"][0]["id"]})
+                self.assertEqual(await stale.json(), again["background"])
+                stop = await app.post(url + "/background", json={"stop": again["background"][0]["id"]})
+                self.assertEqual(await stop.json(), [])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                self.assertEqual((await app.delete(url)).status, 200)
 
     async def test_long_opencode_run(self):
         job = Workspace(self.path.resolve(), self.path, "ab" * 16)

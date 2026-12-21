@@ -107,6 +107,7 @@ class LocalCode:
             CREATE INDEX IF NOT EXISTS by_session ON turns(session);
         """)
         self.active = {}
+        self.workers = {}
         self.publishing = {}
         self.github = GitHub(self.directory)
         # Existing STUDIO_SHELL=1 installations stay sandboxed on upgrade.
@@ -129,6 +130,7 @@ class LocalCode:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(worker.close() for worker in self.workers.values()))
         await asyncio.gather(*self.publishing.values(), return_exceptions=True)
         await self.client.aclose()
         self.db.close()
@@ -207,7 +209,28 @@ class LocalCode:
 
     async def sessions(self, request):
         rows = self.db.execute("SELECT * FROM sessions ORDER BY updated DESC")
-        return web.json_response([dict(row, running=row["id"] in self.active) for row in rows])
+        return web.json_response([dict(row, running=row["id"] in self.active,
+                                       background=bool(self.background(row["id"]))) for row in rows])
+
+    def background(self, sid):
+        return [dict(id=worker.id, project=project, count=len(worker.jobs))
+                for (session, project), worker in self.workers.items() if session == sid]
+
+    async def background_jobs(self, request):
+        sid = request.match_info["sid"]
+        self.session(sid)
+        if request.method == "POST":
+            data = await body(request)
+            if not self.shell_enabled(request) or (not ipaddress.ip_address(request.remote).is_loopback
+                                                   and "Origin" not in request.headers):
+                raise web.HTTPForbidden()
+            if sid in self.active:
+                raise web.HTTPConflict(text="Wait for this reply to finish.")
+            for (session, _), worker in list(self.workers.items()):
+                if session == sid and worker.id == data.get("stop"):
+                    await asyncio.shield(worker.close())
+                    break
+        return web.json_response(self.background(sid))
 
     def session(self, sid):
         row = self.db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
@@ -239,7 +262,7 @@ class LocalCode:
             turns[-1] = dict(active, answer=self.live_answer(active))
         elif self.resumable(sid, turns):
             turns[-1]["resume"] = str(len(turns))
-        return web.json_response(dict(info, turns=turns, running=sid in self.active))
+        return web.json_response(dict(info, turns=turns, running=sid in self.active, background=self.background(sid)))
 
     async def change(self, request):
         sid = request.match_info["sid"]
@@ -247,6 +270,8 @@ class LocalCode:
             self.session(sid)
             if sid in self.active or sid in self.publishing:
                 raise web.HTTPConflict(text="Wait for the running task to finish.")
+            if self.background(sid):
+                raise web.HTTPConflict(text="Stop background commands in this session before deleting it.")
             self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
         else:
             title = (await body(request)).get("title", "").strip()
@@ -337,7 +362,7 @@ class LocalCode:
 
     async def execute(self, model, history, turn):
         async with self.queue:
-            await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
+            await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github, self.workers)
 
     def finish(self, sid, row, turn, task):
         if task.cancelled():
@@ -418,6 +443,8 @@ def application(directory, subnet=None):
         web.delete("/api/sessions/{sid}", studio.change),
         web.post("/api/turn", studio.submit),
         web.get("/api/sessions/{sid}/stream", studio.stream),
+        web.get("/api/sessions/{sid}/background", studio.background_jobs),
+        web.post("/api/sessions/{sid}/background", studio.background_jobs),
         web.post("/api/sessions/{sid}/stop", studio.stop),
     ])
     return app

@@ -30,6 +30,8 @@ the same worktree. Start a new session for another project.
 
 [Long-running tasks](STUDIO.md#long-running-tasks) continue on the Mac while
 your phone sleeps. Reopen the session to see progress or select **Stop**.
+In full mode, a background service can keep running after the reply. Use
+**Stop background** under the latest answer to end it.
 If a previous version stopped a project at 20 minutes, **Continue task** starts
 a follow-up in that worktree.
 
@@ -80,9 +82,9 @@ Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in
   `tools/local-tool`, starts it over stdio with `uv`, and it exits with the session. It reads
   `~/.config/local-agent/local-agent.env`.
 - **OpenCode** runs on demand. MCP's `local_agent_task` creates a fresh worktree
-  per task. In full mode LocalCode starts a private OpenCode server for each
-  prompt as the service user. Repository tasks start in the session worktree.
-  Other prompts start in the account's home directory.
+  per task. In full mode LocalCode starts a private OpenCode server as the
+  service user and reuses it while background commands run in that session.
+  The repository worktree and the account's home directory use separate servers.
 
 **Checking and restarting**
 

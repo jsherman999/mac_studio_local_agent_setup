@@ -301,6 +301,7 @@ async function openSession(id, reload = false) {
     list();
     $("messages").replaceChildren();
     current.turns.forEach(render);
+    if (!current.running && current.background?.length) showBackground(id, current.background, signal);
     if (view === "sources") sources();
     if (view === "code") code();
     bottom();
@@ -311,6 +312,45 @@ async function openSession(id, reload = false) {
     toast(e.message);
     if (current.running) setTimeout(() => { if (!signal.aborted) openSession(current.id, true); }, 2500);
   }
+}
+function showBackground(id, groups, signal) {
+  const box = node("div");
+  const path = "sessions/" + id + "/background";
+  $("messages").append(box);
+  function draw(jobs) {
+    groups = jobs;
+    box.replaceChildren();
+    for (const group of jobs) {
+      const row = node("div", undefined, "interrupted");
+      const label = group.project ? "Project" : "Home";
+      const count = group.count === 1 ? "1 background command" : group.count + " background commands";
+      const stop = button("Stop background", "stop", async () => {
+        stop.disabled = true;
+        try {
+          const next = await api(path, "POST", {stop:group.id});
+          if (!signal.aborted) draw(next);
+        } catch (e) {
+          stop.disabled = false;
+          if (!signal.aborted) toast(e.message);
+        }
+      });
+      row.append(node("span", label + " · " + count), stop);
+      box.append(row);
+    }
+  }
+  draw(groups);
+  async function check() {
+    if (signal.aborted || !box.childElementCount) return;
+    if (!document.hidden) {
+      try {
+        const next = await api(path, "GET", null, signal);
+        if (signal.aborted) return;
+        if (JSON.stringify(groups) !== JSON.stringify(next)) draw(next);
+      } catch (e) { if (signal.aborted || !box.isConnected) return; }
+    }
+    setTimeout(check, 5000);
+  }
+  setTimeout(check, 5000);
 }
 async function follow(id, signal) {
   const stream = await api("sessions/" + id + "/stream", "GET", null, signal);
@@ -323,6 +363,7 @@ async function follow(id, signal) {
     const lines = buffer.split("\n");
     buffer = lines.pop();
     for (const line of lines) {
+      if (!line.trim()) continue; // Blank lines keep quiet task streams alive.
       const update = JSON.parse(line);
       if (update.done) break;
       const box = $("scroll");

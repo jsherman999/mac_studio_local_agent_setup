@@ -278,7 +278,7 @@ async def shell_context(client, history, turn):
     return context + "Current request:\n"
 
 
-async def run(client, model, history, turn, repos, directory, github):
+async def run(client, model, history, turn, repos, directory, github, workers=None):
     mode = turn["mode"]
     if mode == "search":
         await search(client, turn)
@@ -299,9 +299,9 @@ async def run(client, model, history, turn, repos, directory, github):
                 repo, start = await github.source(name, turn["ref"], refresh=True)
         else:
             repo, start = repos[name], "HEAD"
-        workspace = Workspace(directory, repo, sid, start, full_shell=full)
+        workspace = Workspace(directory, repo, sid, start, full_shell=full, workers=workers)
     else:
-        workspace = Workspace(directory, None, turn["shell"], full_shell=full)
+        workspace = Workspace(directory, None, turn["shell"], full_shell=full, workers=workers)
 
     if not full and mode == "agent" and not turn.get("resuming"):
         await workspace.run(model["worker"], turn)

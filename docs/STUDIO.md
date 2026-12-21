@@ -84,6 +84,30 @@ test or model response can continue even when there is no output. The Mac
 runs one turn at a time. Return to the same session to check **Commands and
 tool activity** or use **Stop** to cancel a stuck job and free the queue.
 Closing the tab or locking your phone leaves the job running.
+During quiet periods the browser ignores blank keepalives on the progress
+stream. Reconnecting after a network interruption never resends the prompt.
+
+#### Background services
+
+In full mode, ask the agent to start a service in the background and check
+that it responds. Once OpenCode gives its final reply and is waiting only on
+explicit background shell commands, LocalCode releases the queue. You can
+send another prompt in the same session or switch projects. Foreground
+commands that OpenCode moves to the background on timeout and pending
+subagents still need to return their results.
+
+**Stop background** under the latest reply ends the background commands for
+the indicated group, either **Home** or **Project**. Stop those groups before
+deleting the session. The count reflects OpenCode jobs, so check the actual
+service URL to verify readiness. Use a separate launchd service for anything
+that needs to survive a LocalCode restart or Mac reboot.
+
+LocalCode keeps the private OpenCode server for each active group, checks
+the OpenCode job list and retires the server when its tracked jobs finish.
+A private loopback relay forwards model requests only during a user turn
+so a command exiting while idle cannot trigger another model run.
+
+#### Interrupted tasks
 
 If the last repository run hit the old 20-minute limit and the worktree still
 exists, open that session and tap **Continue task**. LocalCode sends a new
@@ -224,9 +248,9 @@ update, ask “Upgrade OpenCode with Homebrew and verify the new version.”
 If more than one tap supplies a formula, `brew list --formula --full-name`
 identifies the installed source. Run Homebrew as the Mac user without sudo.
 
-LocalCode's Python server remains online during an OpenCode upgrade. The next
-prompt starts a new OpenCode process. Separate OpenCode servers
-continue running their existing version until restarted. Wait for upgrades
+LocalCode's Python server remains online during an OpenCode upgrade. New
+sessions use the updated version. OpenCode servers retained for background
+commands continue running their existing version until restarted. Wait for upgrades
 to finish before stopping a task or restarting LocalCode.
 
 For OpenCode version questions, LocalCode looks up the

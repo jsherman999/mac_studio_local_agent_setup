@@ -132,7 +132,9 @@ keeps sessions across devices. Open **Browser**, **Sources** or **Code**
 for a side view.
 
 LocalCode lets OpenCode tasks run until they finish or you select **Stop**.
-Return to the same session to follow progress after closing the tab. For a
+Return to the same session to follow progress after closing the tab. In full
+mode, a server started in the background can keep running after a reply.
+Send another prompt or choose **Stop background** in the session. For a
 project interrupted by the old 20-minute cutoff, use [**Continue task**](docs/STUDIO.md#long-running-tasks)
 to pick up in the existing worktree.
 
