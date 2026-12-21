@@ -23,6 +23,8 @@ from markdown_it import MarkdownIt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from studio import agents
+from studio.github import GitHub, GitError, Publication
+from studio.workspace import Workspace, WorkerError
 
 STATIC = Path(__file__).parent / "static"
 STATE = Path.home() / ".local/share/local-agent/studio"
@@ -55,7 +57,10 @@ def guard(subnet):
             hosts.add(f"localhost:{port}")
         if not valid_peer or host not in hosts or request.headers.get("Origin", "http://" + host) != "http://" + host:
             raise web.HTTPForbidden()
-        return await handler(request)
+        try:
+            return await handler(request)
+        except WorkerError as exc:
+            raise web.HTTPConflict(text=str(exc)) from exc
     return check
 
 
@@ -94,9 +99,13 @@ class Studio:
             CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT, updated REAL);
             CREATE TABLE IF NOT EXISTS turns(
                 id INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id) ON DELETE CASCADE, data TEXT);
+            CREATE TABLE IF NOT EXISTS publications(
+                session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, data TEXT);
             CREATE INDEX IF NOT EXISTS by_session ON turns(session);
         """)
         self.active = {}
+        self.publishing = {}
+        self.github = GitHub(self.directory)
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
         agents.local(agents.CFG.searxng_url)
@@ -113,6 +122,7 @@ class Studio:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*self.publishing.values(), return_exceptions=True)
         await self.client.aclose()
         self.db.close()
 
@@ -122,8 +132,57 @@ class Studio:
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
                        for key, m in self.models.items()],
-            "repos": list(self.repos), "jev": bool(agents.JEV),
+            "repos": list(self.repos), "jev": bool(agents.JEV), "github": self.github.user,
         })
+
+    async def github_list(self, request):
+        items = await self.github.catalog(request.query.get("refresh") == "1")
+        return web.json_response({"user": self.github.user, "repos": list(items.values())})
+
+    async def github_tree(self, request):
+        query = request.query
+        name, branch, path = (query.get(k, "") for k in ("repo", "branch", "path"))
+        if query.get("download") == "1":
+            response = web.StreamResponse(headers={"Content-Type": "application/octet-stream",
+                                                   "Content-Disposition": "attachment"})
+            return await self.github.download(name, branch, path, response, request)
+        return web.json_response(await self.github.browse(name, branch, path, query.get("refresh") == "1"))
+
+    async def publish(self, sid, name, data):
+        try:
+            repo = await self.github.checkout(name) if "/" in name else self.repos.get(name)
+            if not repo:
+                raise GitError("This repository is no longer enabled.")
+            job = Workspace(self.directory, repo, sid)
+            previous = self.db.execute("SELECT data FROM publications WHERE session=?", (sid,)).fetchone()
+            last = json.loads(previous[0]) if previous else None
+            action = data.get("action", "review")
+            if action == "push" and (not last or data.get("version", "").split(".")[0] != last["head"]
+                                     or data.get("target") != last["target"]):
+                raise GitError("Only a commit made in this Studio session can be pushed.")
+            result = await Publication(self.github, job, name).run(data)
+            if action == "review":
+                result["last"] = last
+            else:
+                with self.db:
+                    self.db.execute("INSERT OR REPLACE INTO publications VALUES(?,?)", (sid, json.dumps(result)))
+            return result
+        finally:
+            self.publishing.pop(sid, None)
+
+    async def git_action(self, request):
+        sid = request.match_info["sid"]
+        data = await body(request)
+        self.session(sid)
+        if sid in self.active or sid in self.publishing:
+            raise web.HTTPConflict(text="Wait for the session to finish.")
+        name = next((t["repo"] for t in self.history(sid) if t.get("workspace") == sid), None)
+        if not name or not self.github.user:
+            raise web.HTTPForbidden(text="Select a coding session with GitHub enabled.")
+        # A phone disconnect must not interrupt a local commit halfway through.
+        task = asyncio.create_task(self.publish(sid, name, data))
+        self.publishing[sid] = task
+        return web.json_response(await asyncio.shield(task))
 
     async def sessions(self, request):
         rows = self.db.execute("SELECT * FROM sessions ORDER BY updated DESC")
@@ -154,8 +213,8 @@ class Studio:
         sid = request.match_info["sid"]
         if request.method == "DELETE":
             self.session(sid)
-            if sid in self.active:
-                raise web.HTTPConflict(text="Stop the running turn first.")
+            if sid in self.active or sid in self.publishing:
+                raise web.HTTPConflict(text="Wait for the running task to finish.")
             self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
         else:
             title = (await body(request)).get("title", "").strip()
@@ -184,10 +243,16 @@ class Studio:
                 raise web.HTTPBadRequest(text="Jev needs a public web URL and a goal up to 8,000 characters.")
             turn["url"] = url
         if mode == "agent":
-            if data.get("repo") not in self.repos or not model.get("worker"):
+            name = data.get("repo", "")
+            remote = None
+            if self.github.user and name.lower().startswith(self.github.user.lower() + "/"):
+                remote = (await self.github.catalog()).get(name)
+            if not model.get("worker") or (name not in self.repos and not remote):
                 raise web.HTTPForbidden(text="Choose a configured repository and OpenCode model.")
-            turn["repo"] = data["repo"]
-        if sid in self.active or len(self.active) >= 6:
+            turn["repo"] = name
+            if remote:
+                turn["ref"] = data.get("ref") or remote["default_branch"]
+        if sid in self.active or sid in self.publishing or len(self.active) >= 6:
             raise web.HTTPConflict(text="Session or Studio busy. Please wait for a turn to finish.")
         if sid:
             self.session(sid)
@@ -199,6 +264,8 @@ class Studio:
             attached = next((t["repo"] for t in history if t.get("workspace")), None)
             if attached and attached != turn["repo"]:
                 raise web.HTTPConflict(text="Start a new session to work in another repository.")
+            if attached and "/" in attached:
+                turn["ref"] = next(t["ref"] for t in history if t.get("workspace"))
             turn["workspace"] = sid
         # Persist the prompt before starting work. Never replay a tool on restart.
         saved = dict(turn, error="Interrupted by a server restart. Check any tool job before retrying.")
@@ -213,7 +280,7 @@ class Studio:
 
     async def execute(self, model, history, turn):
         async with self.queue:
-            await agents.run(self.client, model, history, turn, self.repos, self.directory)
+            await agents.run(self.client, model, history, turn, self.repos, self.directory, self.github)
 
     def finish(self, sid, row, turn, task):
         if task.cancelled():
@@ -271,6 +338,9 @@ def application(directory, subnet=None):
         app.router.add_get(path, static)
     app.add_routes([
         web.get("/api/config", studio.config),
+        web.get("/api/github", studio.github_list),
+        web.get("/api/github/tree", studio.github_tree),
+        web.post("/api/sessions/{sid}/git", studio.git_action),
         web.get("/api/sessions", studio.sessions),
         web.get("/api/sessions/{sid}", studio.detail),
         web.patch("/api/sessions/{sid}", studio.change),

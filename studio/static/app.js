@@ -1,6 +1,9 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const paths = {
+  branch: "M6 8v8m0 0c0-5 12-1 12-8M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm0 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+  folder: "M3 5h7l2 3h9v12H3Z",
+  file: "M5 3h9l5 5v13H5ZM14 3v6h5",
   plus: "M12 5v14M5 12h14", x: "M6 6l12 12M18 6 6 18",
   up: "M12 20V4m-7 7 7-7 7 7", right: "M4 12h16m-7-7 7 7-7 7",
   left: "M20 12H4m7 7-7-7 7-7", down: "m6 9 6 6 6-6",
@@ -80,8 +83,9 @@ async function api(path, method = "GET", data, signal) {
 async function connect() {
   try {
     config = await api("config");
-    $("agent").hidden = !config.repos.length;
-    $("write").hidden = !!config.repos.length;
+    $("githubTab").hidden = !config.github;
+    $("agent").hidden = !config.repos.length && !config.github;
+    $("write").hidden = !$("agent").hidden;
     $("jev").hidden = $("browseJev").hidden = !config.jev;
     for (const repo of config.repos) $("repo").add(new Option(repo));
     await refresh();
@@ -197,11 +201,12 @@ function setMode(next, focus = true) {
     search:"Your prompt goes to SearXNG and its search engines. Only the current prompt is sent.",
     jev:"Jev can interact with sites. Page content and your goal may go to hosted providers and incur charges.",
     agent:$("repo").disabled ? "Continuing in this session’s worktree. Start a new session to switch repos."
-                             : "OpenCode edits files and runs tests in a separate worktree from the latest commit."
+                             : "OpenCode edits files and runs tests in a separate worktree from the selected branch."
   }[mode] || "";
   $("jobUrl").hidden = mode !== "jev";
   $("jobUrl").required = mode === "jev";
-  $("repo").hidden = mode !== "agent";
+  $("repoRow").hidden = mode !== "agent";
+  $("pickGitHub").hidden = !config.github || $("repo").disabled;
   $("repo").required = mode === "agent";
   $("attach").disabled = mode !== "chat";
   $("web").setAttribute("aria-pressed", mode === "search");
@@ -227,7 +232,7 @@ $("tools").onclick = () => {
   const pick = name => () => { dismiss(); setMode(name); };
   const items = [button("Chat", "chat", pick("chat")), button("Web search", "globe", pick("search"))];
   if (config.jev) items.push(button("Jev browser task", "pointer", pick("jev")));
-  if (config.repos.length) items.push(button("Code in repo", "terminal", pick("agent")));
+  if (config.repos.length || config.github) items.push(button("Code in repo", "terminal", pick("agent")));
   modal("Tools", ...items);
 };
 $("attach").onclick = () => $("file").click();
@@ -262,7 +267,10 @@ async function openSession(id, reload = false) {
   try {
     const next = id ? await api("sessions/" + id, "GET", null, signal) : {id, title:"New session", turns:[]};
     if (signal.aborted) return;
-    const attached = next.turns.find(t => t.workspace)?.repo;
+    const workspace = next.turns.find(t => t.workspace);
+    const attached = workspace?.repo;
+    if (workspace?.ref && config.github) chooseRemote(attached, workspace.ref);
+    else if (!reload) $("repo").querySelector("option[data-ref]")?.remove();
     $("repo").disabled = !!attached;
     if (attached || !reload) $("repo").value = attached || "";
     if (!reload) {
@@ -271,7 +279,7 @@ async function openSession(id, reload = false) {
       $("jobUrl").value = "";
       panel();
       clearBrowser();
-      setMode(attached && config.repos.includes(attached) && next.turns.at(-1).mode === "agent" ? "agent" : "chat", false);
+      setMode(attached && (config.repos.includes(attached) || (config.github && workspace.ref)) && next.turns.at(-1).mode === "agent" ? "agent" : "chat", false);
       picker(next.turns.at(-1)?.model || localStorage.model);
     } else if (mode === "agent") {
       setMode("agent", false);
@@ -339,7 +347,7 @@ $("composer").onsubmit = async e => {
   if (pending || current.running || !$("prompt").value.trim()) return;
   if ((mode === "jev" || mode === "agent") && e.submitter !== $("run")) return;
   const data = {id:current.id, model:$("model").value, prompt:$("prompt").value, mode,
-                url:$("jobUrl").value, repo:$("repo").value};
+                url:$("jobUrl").value, repo:$("repo").value, ref:$("repo").selectedOptions[0]?.dataset.ref || ""};
   pending = true;
   $("send").disabled = true;
   try {
@@ -412,11 +420,15 @@ function render(t) {
     $("prompt").value = t.prompt;
     $("jobUrl").value = t.url || "";
     if (t.repo) $("repo").value = t.repo;
-    setMode(t.mode === "agent" && !config.repos.includes(t.repo) || t.mode === "jev" && !config.jev ? "chat" : t.mode);
+    setMode(t.mode === "agent" && !config.repos.includes(t.repo) && !(config.github && t.ref) || t.mode === "jev" && !config.jev ? "chat" : t.mode);
   }, true));
   if (t.sources) actions.append(button(t.sources.length + (t.sources.length === 1 ? " source" : " sources"),
     "layers", () => { panel("sources"); sources([t]); }));
-  if (t.changes) actions.append(button("Changes", "code", () => { panel("code"); code(t); }));
+  if (t.changes) {
+    actions.append(button("Changes", "code", () => { panel("code"); code(t); }));
+    if (config.github && !current.running && t === [...current.turns].reverse().find(x => x.changes))
+      actions.append(button("Commit", "branch", () => { panel("code"); $("code").querySelector(".review")?.click(); }));
+  }
   else if (answer.querySelector("pre")) actions.append(button("View code", "code", () => panel("code"), true));
   if (t.seconds != null) actions.append(node("span", t.seconds + "s" + (t.tokens ? " · " + t.tokens + " tokens" : "")));
   box.append(actions);
@@ -435,6 +447,7 @@ function panel(name) {
     tab.setAttribute("aria-pressed", selected);
     if (selected) $("panelTitle").textContent = tab.title;
   }
+  if (name === "github") githubList();
   if (name === "sources") sources();
   if (name === "code") code();
   if (name === "browser" && !$("address").value) $("address").focus();
@@ -475,12 +488,14 @@ function code(turn = [...current.turns].reverse().find(t => t.changes)) {
     const item = node("div", undefined, "snippet");
     const row = node("div", undefined, "row");
     row.append(node("strong", turn.repo), button("Copy path", "copy", () => copy(turn.workdir)));
-    const patch = node("pre", undefined, "diff");
-    for (const line of turn.changes.split("\n")) {
-      const kind = line.startsWith("+") ? "addition" : line.startsWith("-") ? "deletion" : "";
-      patch.append(node("span", line + "\n", kind));
+    const patch = renderDiff(turn.changes);
+    item.append(row, node("code", turn.branch), node("p", turn.workdir, "muted"));
+    if (config.github && !current.running) {
+      const review = button("Review & commit", "branch", () => reviewGit(item, current.id));
+      review.className = "review";
+      item.append(review);
     }
-    item.append(row, node("code", turn.branch), node("p", turn.workdir, "muted"), patch);
+    item.append(node("small", "Changes at the end of this turn"), patch);
     box.append(item);
     box.scrollTop = 0;
   }
@@ -525,4 +540,170 @@ $("browseJev").onclick = () => {
   panel();
   setMode("jev");
 };
+function renderDiff(text) {
+  const patch = node("pre", undefined, "diff");
+  for (const line of text.split("\n")) {
+    const kind = line.startsWith("+") ? "addition" : line.startsWith("-") ? "deletion" : "";
+    patch.append(node("span", line + "\n", kind));
+  }
+  return patch;
+}
+function chooseRemote(name, ref) {
+  $("repo").querySelector("option[data-ref]")?.remove();
+  const option = new Option(name + " · " + ref, name);
+  option.dataset.ref = ref;
+  $("repo").add(option);
+  $("repo").value = name;
+}
+$("pickGitHub").onclick = () => panel("github");
+let githubFilter = "";
+async function githubList(refresh = false) {
+  const box = $("github"), list = node("div", "Loading repositories…", "repoList");
+  const row = node("div", undefined, "row");
+  const subtitle = node("small", "@" + config.github);
+  row.append(subtitle, button("Refresh repositories", "reload", () => githubList(true), true));
+  const input = node("input");
+  input.type = "search";
+  input.placeholder = "Find a GitHub repository";
+  input.setAttribute("aria-label", input.placeholder);
+  input.value = githubFilter;
+  box.replaceChildren(row, input, list);
+  box.scrollTop = 0;
+  try {
+    const {repos, user} = await api("github" + (refresh ? "?refresh=1" : ""));
+    subtitle.textContent = "@" + user + " · " + repos.length + " repositories";
+    function filter() {
+      githubFilter = input.value;
+      list.replaceChildren();
+      for (const repo of repos) {
+        if (!repo.full_name.toLowerCase().includes(githubFilter.trim().toLowerCase())) continue;
+        const open = button(repo.full_name.split("/")[1], "folder", () => githubFiles(repo));
+        open.append(node("small", repo.private ? "Private" : "Public"));
+        list.append(open);
+      }
+      if (!list.childElementCount) list.textContent = "No matching repositories.";
+    }
+    input.oninput = filter;
+    filter();
+  } catch (e) { list.textContent = e.message; }
+}
+async function githubFiles(repo, branch = "", path = "", refresh = false) {
+  const box = $("github"), body = node("div", "Reading GitHub files…", "repoList");
+  const row = node("div", undefined, "row"), name = repo.full_name;
+  row.append(button("All repositories", "left", () => githubList()),
+    button("Refresh files", "reload", () => githubFiles(repo, branch, path, true), true));
+  box.replaceChildren(row, node("strong", name), body);
+  box.scrollTop = 0;
+  const params = new URLSearchParams({repo:name, branch, path, refresh:refresh ? "1" : "0"});
+  try {
+    const tree = await api("github/tree?" + params);
+    if (!body.isConnected) return;
+    if (!tree.branches.length) { body.textContent = "This repository has no branches yet."; return; }
+    branch = tree.branch;
+    const picker = node("select");
+    picker.setAttribute("aria-label", "GitHub branch");
+    for (const ref of tree.branches) picker.add(new Option(ref));
+    picker.value = branch;
+    picker.onchange = () => githubFiles(repo, picker.value);
+    const controls = node("div", undefined, "row");
+    const start = button($("repo").disabled ? "New session" : "Code in repo", "terminal", async () => {
+      if (pending) return;
+      if ($("repo").disabled || current.running) await openSession("");
+      chooseRemote(name, branch);
+      panel();
+      setMode("agent");
+    });
+    start.className = "primary";
+    controls.append(picker, start);
+    body.replaceChildren(controls);
+    if (path) {
+      const parent = path.split("/").slice(0, -1).join("/");
+      body.append(button(path, "left", () => githubFiles(repo, branch, parent)));
+    }
+    if (tree.entries) {
+      for (const entry of tree.entries) {
+        const child = path ? path + "/" + entry.name : entry.name;
+        const open = button(entry.name, entry.kind === "tree" ? "folder" : "file",
+          () => githubFiles(repo, branch, child));
+        if (entry.kind === "commit") { open.disabled = true; open.append(node("small", "Submodule")); }
+        body.append(open);
+      }
+    } else {
+      const link = node("a", "Download file");
+      params.set("download", "1");
+      params.set("refresh", "0");
+      params.set("branch", branch);
+      link.download = path.split("/").at(-1);
+      link.href = "/api/github/tree?" + params;
+      const actions = node("div", undefined, "row");
+      actions.append(link);
+      if (tree.text !== undefined) actions.append(button("Copy", "copy", () => copy(tree.text)));
+      body.append(actions, tree.text !== undefined ? node("pre", tree.text) :
+        node("p", "Download this binary or large file to view it."));
+    }
+  } catch (e) { body.textContent = e.message; }
+}
+async function reviewGit(item, sid, notice = "") {
+  const post = data => api("sessions/" + sid + "/git", "POST", data);
+  const pane = node("div", undefined, "publish");
+  const refresh = button("Reload changes", "reload", () => reviewGit(item, sid), true);
+  const row = node("div", undefined, "row");
+  row.append(node("strong", "Review changes"), refresh);
+  const status = node("p", notice || "Reading worktree…");
+  status.setAttribute("role", "status");
+  item.replaceChildren(row, status, pane);
+  try {
+    const state = await post({action:"review"});
+    if (!pane.isConnected) return;
+    const {last, target, version, head, branch} = state;
+    status.textContent = notice || (last?.head === head ? (last.error ||
+      (last.pushed ? "Pushed " : "Committed ") + head.slice(0, 8)) : "");
+    pane.append(node("strong", target || "Local commit only"), node("code", branch));
+    if (last?.pushed && last.head === head && last.target === target) {
+      const link = node("a", "Open commit on GitHub ↗");
+      link.href = "https://github.com/" + target + "/commit/" + head;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      pane.append(link);
+    }
+    const message = node("textarea");
+    message.placeholder = "Commit message";
+    message.setAttribute("aria-label", "Commit message");
+    message.maxLength = 4096;
+    const actions = node("div", undefined, "row");
+    function action(label, type, primary) {
+      const el = button(label, "branch", async () => {
+        if (type !== "push" && !message.value.trim()) return message.focus();
+        refresh.disabled = message.disabled = true;
+        for (const b of actions.children) b.disabled = true;
+        status.textContent = type === "commit" ? "Committing…" : "Publishing to GitHub…";
+        try {
+          const result = await post({action:type, version, target, message:message.value});
+          if (item.isConnected) reviewGit(item, sid, result.error ||
+            (result.pushed ? "Pushed " : "Committed ") + result.head.slice(0, 8));
+        } catch (e) {
+          status.textContent = e.message;
+          refresh.disabled = message.disabled = false;
+          for (const b of actions.children) b.disabled = false;
+        }
+      });
+      if (primary) el.className = "primary";
+      actions.append(el);
+    }
+    if (state.changed) {
+      pane.append(node("small", "Includes all tracked changes and new files that Git does not ignore."));
+      if (state.truncated) pane.append(node("p", "Preview truncated. Check the full worktree on the Mac.", "error"));
+      pane.append(node("pre", state.stat), message);
+      action("Commit", "commit", !target);
+      if (target) action("Commit & push", "publish", true);
+      pane.append(actions, renderDiff(state.diff));
+    } else {
+      pane.append(node("small", "Working tree clean · " + head.slice(0, 8)));
+      if (target && last?.target === target && !last.pushed && last.head === head) {
+        action("Push to GitHub", "push", true);
+        pane.append(actions);
+      }
+    }
+  } catch (e) { status.textContent = e.message; }
+}
 connect();

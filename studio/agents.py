@@ -236,11 +236,21 @@ async def generate(client, model, history, turn):
         turn["error"] = "Output limit reached. The response is incomplete."
 
 
-async def run(client, model, history, turn, repos, directory):
+async def run(client, model, history, turn, repos, directory, github):
     mode = turn["mode"]
     if mode == "agent":
-        workspace = Workspace(directory, repos[turn["repo"]], turn["workspace"])
         try:
+            name, sid = turn["repo"], turn["workspace"]
+            if "/" in name:
+                turn["status"] = "Fetching " + name
+                existing = (directory / "worktrees" / sid / "checkout").exists()
+                if existing:
+                    repo, start = await github.checkout(name), "HEAD"
+                else:
+                    repo, start = await github.source(name, turn["ref"], refresh=True)
+            else:
+                repo, start = repos[name], "HEAD"
+            workspace = Workspace(directory, repo, sid, start)
             await workspace.run(model["worker"], turn)
         except WorkerError as exc:
             raise Failure(str(exc)) from exc

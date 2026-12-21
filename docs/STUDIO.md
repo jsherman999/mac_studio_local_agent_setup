@@ -131,7 +131,7 @@ The default `STUDIO_JEV_URL` is `http://127.0.0.1:8776`. Set
 **Anyone on the selected subnet can ask the agent to read project files,
 edit worktrees and run commands.** Only enable this on a trusted LAN with
 trusted repositories. Files, Git history and tool output can contain secrets.
-Keep `STUDIO_REPOS` empty for chat without repository access.
+Keep both `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty for chat without repository access.
 
 1. On the Mac, install OpenCode v2 with `make opencode`. Studio uses
    [the bundled providers and rules](../config/opencode.json) and requires
@@ -160,15 +160,17 @@ Keep `STUDIO_REPOS` empty for chat without repository access.
 
 #### Where edits go
 
-The first coding task creates a Git worktree from the selected repository's
-local `HEAD` on a new branch named `studio/<first 12 characters of session ID>`.
+The first coding task creates a Git worktree on a new branch named
+`studio/<first 12 characters of session ID>`. The starting point is the local
+checkout's `HEAD` or the selected GitHub branch for a remote repository.
 Uncommitted changes, ignored files and installed dependencies in the original
 checkout are absent. Studio stores the worktree at
 `~/.local/share/local-agent/studio/worktrees/<session ID>/checkout`.
 
 Continue the same conversation to keep the edits and OpenCode history.
 Use **New session** for a fresh worktree or another repository. Returning
-to chat leaves the worktree in place. Studio does not commit or push edits.
+to chat leaves the worktree in place. Edits stay uncommitted until you
+[choose a Git action](#github) or commit them from the Mac.
 Use the path copied from **Changes** in Terminal to inspect the complete result.
 
 ```bash
@@ -200,6 +202,79 @@ Only remove a worktree once you no longer need to continue its session.
 - The sandbox reduces access to other files and services. It cannot make
   arbitrary code safe. Use a separate machine or VM for untrusted clients
   or projects.
+
+### GitHub
+
+**This feature shares the Mac's GitHub access on the selected subnet.**
+Any device there can read private code, run coding tasks and publish branches
+under your account. A push can trigger repository workflows. Only enable
+GitHub on a network where you trust every client. Use `make web` on loopback
+if you want the feature only on this Mac.
+
+#### Connect the Mac once
+
+1. Install GitHub CLI with `brew install gh` if needed. As the user running
+   Studio, check `gh auth status --hostname github.com`. If signed out, run
+   `gh auth login --hostname github.com --git-protocol https --web`. Choose
+   an account with the desired repository read and write permissions.
+2. Run `gh api user --jq .login`. Put that username in
+   `~/.config/local-agent/local-agent.env`, for example
+   `STUDIO_GITHUB_USER=your-github-login`. Leave the setting empty to
+   disable GitHub. No token, password or browser key belongs in this file.
+3. [Restart Studio](#access-and-maintenance) and reload the page. The
+   **GitHub** panel shows the connected account and repository count.
+
+Studio uses the service user's saved GitHub CLI login across restarts. The
+web app passes no GitHub token to the model, browser or worktree. If the CLI
+uses a locked login keychain, GitHub may become available only after login.
+If credentials expire, are revoked or the account changes, check
+`gh auth status` on the Mac and sign in again. Studio checks the configured
+login before listing repositories and before every push.
+
+#### Browse files and start a session
+
+Open **GitHub** in the top bar or beside the repository picker. Search the
+account's owned repositories, including private ones. The list includes all
+pages and refreshes after five minutes or with **Refresh repositories**.
+Choose a repository, then a branch. Open folders to read text files. Large
+or binary files have a download link. Symlinks show the stored link text.
+Submodules and Git LFS payloads require separate access. Empty repositories
+need a first commit before they can be used for coding.
+
+Choose **Code in repo** to work from that branch. If the current session
+already has a worktree, **New session** starts a separate one. Studio fetches
+full Git history and branches on demand under
+`~/.local/share/local-agent/studio/github/<repository ID>`. It refreshes the
+selected branch before creating a new worktree. Follow-ups stay in the same
+worktree. The file browser shows the fetched branch, with **Refresh files**
+for a fresh fetch. Use **Changes** to see uncommitted work.
+
+#### Commit and push
+
+1. After a coding turn finishes, select **Commit** under the reply or
+   **Changes** then **Review & commit**. Studio reads the current worktree.
+   The review includes tracked edits, deletions and new files that Git does
+   not ignore. Inspect the file list and diff for secrets or unrelated changes.
+2. Enter a message. **Commit** saves locally to the session branch. **Commit & push** also publishes that branch to the displayed GitHub repository. Local
+   checkouts need one GitHub `origin` push URL belonging to the configured
+   account. A checkout without a matching destination supports local commits.
+3. To publish a saved commit or retry a failed push, reopen **Commit** and
+   use **Push to GitHub**. **Open commit on GitHub** shows a successful push.
+   If files change after review, reload the review before trying again.
+
+![Studio commit review with a sample change to a Python file](studio-commit.png)
+
+Only the host performs these Git operations. Studio verifies the session
+branch, disables repository hooks for these operations and uses a temporary
+index. Pushes use a fixed HTTPS destination and the session's `studio/…`
+branch. Studio never force-pushes, merges, or updates the default branch.
+Branch protection, workflow permissions and GitHub file limits still apply.
+A rejected push leaves the local commit in the worktree.
+
+Disabling GitHub stops new requests. Cached repositories, worktrees and
+prior transcripts stay on disk. Protect backups and keep any caches needed by
+existing worktrees. The [GitHub CLI sign-in guide](https://cli.github.com/manual/gh_auth_login)
+describes how the CLI stores the login on the host.
 
 ## Access and maintenance
 

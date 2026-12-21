@@ -21,6 +21,13 @@ choose **Run agent**. Check **Commands and tool activity** for the test run
 and **Changes** for the files and their location. Follow-ups keep editing
 the same worktree. Start a new session for another project.
 
+With [GitHub enabled](STUDIO.md#github), open **GitHub**, search by repository,
+choose a branch, then browse files or select **Code in repo**. Use **Commit**
+after a coding turn to review the current worktree, enter a message and choose
+**Commit** or **Commit & push**. The Mac uses its saved GitHub CLI login and
+pushes the session branch. Everyone on the selected subnet shares that access,
+including private repository reads.
+
 ## What is running
 
 **At boot (LaunchDaemon, root)**

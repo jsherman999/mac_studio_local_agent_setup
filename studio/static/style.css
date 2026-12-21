@@ -136,7 +136,7 @@ header { padding: 0 22px 0 28px; height: 62px; flex: none; border-bottom: 1px so
 @keyframes pulse { to { opacity: .2 } }
 #panel { width: min(46%, 760px); border-left: 1px solid var(--line); background: var(--paper) }
 #panel > .row { padding: 10px 15px 6px 20px }
-#sources, #code { overflow: auto; padding: 0 20px; flex: 1 }
+#sources, #code, #github { overflow: auto; padding: 0 20px; flex: 1 }
 #navigate { gap: 2px; padding: 0 12px 12px }
 #navigate input { padding: 8px; background: var(--side); font-size: 13px }
 iframe { width: 100%; border: none; flex: 1; background: white }
@@ -151,6 +151,21 @@ iframe { width: 100%; border: none; flex: 1; background: white }
 .source button:hover { background: none; text-decoration: underline }
 .source a { font-size: 12px; color: var(--dim) }
 .snippet .row button { font-size: 12px; border: 1px solid var(--edge) }
+#github { overflow-wrap: anywhere; padding-bottom: 20px }
+#github > .row { border-top: 1px solid var(--line); padding: 6px 0 }
+#github > .row button:first-child { padding-left: 0 }
+.repoList { margin-top: 10px }
+.repoList > button { width: 100%; text-align: left; padding: 11px 4px; border-bottom: 1px solid var(--line); border-radius: 0 }
+.repoList > button > small { margin-left: auto }
+.repoList > button > svg, .review, #pickGitHub { color: var(--accent) }
+.repoList .row { margin: 12px 0 }
+.repoList .primary, #pickGitHub { flex-shrink: 0 }
+.review { margin: 10px 0; background: var(--tint) }
+.publish { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; margin: 12px 0 }
+.publish pre { width: 100%; margin: 0 }
+.publish textarea { resize: vertical }
+.publish .row { flex-wrap: wrap }
+.publish a { font-size: 13px }
 dialog { background: var(--paper); color: var(--ink); padding: 16px; border: 1px solid var(--line); border-radius: 17px; box-shadow: 0 10px 50px #14172720; width: min(92%, 366px) }
 dialog::backdrop { background: #161b293d }
 dialog .row { margin-bottom: 12px; padding-left: 8px; font-size: 16px }

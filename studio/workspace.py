@@ -63,10 +63,11 @@ def event(turn, record, usage):
 
 
 @contextlib.asynccontextmanager
-async def process(command, cwd, env):
+async def process(command, cwd, env, *, merge_errors=True):
     proc = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, limit=8 * 1024 * 1024)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT if merge_errors else asyncio.subprocess.DEVNULL,
+        limit=8 * 1024 * 1024)
     try:
         yield proc
     finally:
@@ -76,8 +77,8 @@ async def process(command, cwd, env):
         await proc.communicate()
 
 
-async def capture(command, cwd, env, limit=30000):
-    async with asyncio.timeout(60):
+async def capture(command, cwd, env, limit=30000, timeout=60):
+    async with asyncio.timeout(timeout):
         async with process(command, cwd, env) as proc:
             output = bytearray()
             while chunk := await proc.stdout.read(65536):
@@ -86,7 +87,8 @@ async def capture(command, cwd, env, limit=30000):
 
 
 class Workspace:
-    def __init__(self, directory, repo, sid):
+    def __init__(self, directory, repo, sid, start="HEAD"):
+        self.start = start
         if not re.fullmatch("[a-f0-9]{32}", sid):
             raise WorkerError("Invalid workspace ID.")
         self.sid = sid
@@ -114,7 +116,8 @@ class Workspace:
         return [*args, "-p", profile]
 
     async def git(self, *args, limit=30000):
-        return await capture([*self.sandbox(), *GIT, *args], self.work, self.env, limit)
+        env = dict(self.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        return await capture([*self.sandbox(), *GIT, *args], self.work, env, limit)
 
     async def prepare(self):
         if not Path(SANDBOX).is_file():
@@ -128,8 +131,9 @@ class Workspace:
         (self.home / "tmp").mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.work.exists():
             # Only the host creates worktrees. No repository hooks or user-provided Git arguments.
-            cmd = [*GIT, "worktree", "add", "-b", self.branch, str(self.work), "HEAD"]
-            rc, out = await capture(cmd, self.repo, dict(self.env, PWD=str(self.repo)))
+            cmd = [*GIT, "worktree", "add", "--no-track", "-b", self.branch, str(self.work), self.start]
+            rc, out = await capture(cmd, self.repo, dict(
+                self.env, PWD=str(self.repo), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
             if rc:
                 raise WorkerError("Could not create a worktree. Check HEAD and the branch on the Mac.\n" + out[:500])
         gitfile = self.work / ".git"

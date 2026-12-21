@@ -20,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="",
+os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="",
                   LOCAL_MODEL_GENERAL="mistral-5-nano", LOCAL_LLM_ENGINE="llama.cpp",
                   STUDIO_JEV_URL="http://127.0.0.1:8776", JEV_API_TOKEN="fake-jev-key",
                   LOCAL_LLM_BASE_URL="http://127.0.0.1:18947/v1", LOCAL_LLM_API_KEY="fake-key",
@@ -29,6 +29,7 @@ os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_
                   SEARXNG_URL="http://127.0.0.1:8888")
 from studio import server
 from studio.server import agents
+from studio.github import GitHub, GitError, origin_name
 from studio.workspace import Workspace, WorkerError, capture, event
 
 logging.disable(logging.INFO)
@@ -215,6 +216,120 @@ class TestStudio(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await app.post("/api/turn", json=request)).status, 409)
             request["repo"] = "../../example"
             self.assertEqual((await app.post("/api/turn", json=request)).status, 403)
+
+    async def test_github_catalog(self):
+        github = GitHub(self.path)
+        github.user = "owner"
+        item = {"id": 123, "full_name": "owner/private", "default_branch": "main",
+                "archived": False, "private": True, "push": True}
+        other = dict(item, full_name="someone-else/other")
+        with patch.object(github, "command", side_effect=["owner\n", json.dumps(item) + "\n" + json.dumps(other)]) as run:
+            self.assertEqual(await github.catalog(), {"owner/private": item})
+            self.assertIn("--paginate", run.call_args.args[0])
+            with self.assertRaises(GitError):
+                await github.lookup("someone-else/other")
+        with patch.object(github, "command", return_value="wrong"):
+            with self.assertRaises(GitError):
+                await github.catalog(refresh=True)
+        for url in ("https://github.com/owner/test.git", "git@github.com:owner/test.git"):
+            self.assertEqual(origin_name(url), "owner/test")
+        for url in ("https://github.com.evil/owner/test", "https://github.com/owner/test\nother",
+                    "https://user:secret@github.com/owner/repo", "file:///tmp/demo"):
+            self.assertEqual(origin_name(url), "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS sandbox")
+    async def test_github_workflow(self):
+        root = self.path.resolve()
+        repo, remote = root / "sample", root / "remote.git"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args],
+                                           cwd=repo, text=True).strip()
+
+        git("init", "-q", "-b", "main")
+        git("init", "--bare", "-q", str(remote))
+        git("remote", "add", "origin", "https://github.com/owner/sample.git")
+        (repo / "hello").write_text("hi\n")
+        (repo / "link").symlink_to("/nonexistent")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        github = GitHub(root)
+        github.user = "owner"
+        github.root.mkdir()
+        item = dict(full_name="owner/sample", default_branch="main", push=True, archived=False)
+        directory = root / "web"
+        directory.mkdir()
+        with (patch.object(server, "GitHub", return_value=github),
+              patch.object(agents, "repositories", return_value={"sample": str(repo)}),
+              patch.object(github, "catalog", return_value={"owner/sample": item}),
+              patch.object(github, "checkout", return_value=repo)):
+            client = TestClient(TestServer(server.application(directory)))
+            await client.start_server()
+            self.addAsyncCleanup(client.close)
+            api = "/api/github/tree"
+            query = {"repo": "owner/sample", "branch": "main"}
+            tree = await (await client.get(api, params=query)).json()
+            self.assertEqual(tree["branches"], ["main"])
+            query["path"] = "link"
+            self.assertEqual((await (await client.get(api, params=query)).json())["text"], "/nonexistent")
+            query["path"] = "../foo"
+            self.assertEqual((await client.get(api, params=query)).status, 409)
+            query.update(path="hello", download="1")
+            self.assertEqual(await (await client.get(api, params=query)).read(), b"hi\n")
+
+            async def edit(workspace, model, turn):
+                await workspace.prepare()
+                (workspace.work / "hello").write_text("world\n")
+                (workspace.work / "new").write_text("new file\n")
+                turn.update(branch=workspace.branch, workdir=str(workspace.work), changes=await workspace.changes())
+
+            with patch.object(Workspace, "run", edit):
+                response = await client.post("/api/turn", json=dict(model=self.model, mode="agent",
+                                             repo="owner/sample", prompt="Update hello"))
+                sid = (await response.json())["id"]
+                endpoint = "/api/sessions/" + sid
+                await (await client.get(endpoint + "/stream")).read()
+                turn = (await (await client.get(endpoint)).json())["turns"][0]
+                self.assertEqual(turn["ref"], "main")
+                self.assertIn("+world", turn["changes"])
+            job = Workspace(directory, repo, sid)
+            self.assertEqual(await github.destination(job, "sample"), "owner/sample")
+            url = endpoint + "/git"
+            review = await (await client.post(url, json={})).json()
+            self.assertIn("+new file", review["diff"])
+            req = dict(action="publish", version=review["version"], message="Change hello", target="other/repo")
+            self.assertEqual((await client.post(url, json=req)).status, 409)
+            req["target"] = "owner/sample"
+            (job.work / "new").write_text("changed after review")
+            self.assertEqual((await client.post(url, json=req)).status, 409)
+            req["version"] = (await (await client.post(url, json={})).json())["version"]
+            with patch.object(github, "push", side_effect=GitError("offline")):
+                save = await (await client.post(url, json=req)).json()
+                self.assertEqual(save["error"], "offline")
+            self.assertEqual(git("rev-parse", job.branch), save["head"])
+            self.assertEqual(git("show", "main:hello"), "hi")
+            self.assertEqual(git("show", job.branch + ":hello"), "world")
+            review = await (await client.post(url, json={})).json()
+            self.assertFalse(review["changed"])
+            self.assertEqual(review["last"], save)
+
+            original = github.command
+            async def local_push(command, cwd, error, env=None, **kwargs):
+                if "push" in command:
+                    self.assertEqual(command[-2], "https://github.com/owner/sample.git")
+                    self.assertEqual(command[-1], save["head"] + ":refs/heads/" + job.branch)
+                    self.assertNotIn("--force", command)
+                    command[-2] = str(remote)
+                    env = dict(env, GIT_ALLOW_PROTOCOL="file")
+                return await original(command, cwd, error, env, **kwargs)
+
+            with patch.object(github, "command", side_effect=local_push):
+                req.update(action="push", version=review["version"])
+                saved = await (await client.post(url, json=req)).json()
+                self.assertTrue(saved["pushed"])
+            self.assertEqual(git("--git-dir", str(remote), "rev-parse", job.branch), save["head"])
 
     async def test_events(self):
         turn = dict(workdir="/work")

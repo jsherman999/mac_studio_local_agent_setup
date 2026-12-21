@@ -27,6 +27,7 @@
         <span id="title">New session</span>
         <button class="icon" id="edit" title="Session options" data-icon="more" hidden></button>
         <div id="views">
+          <button id="githubTab" data-view="github" title="GitHub" hidden><i data-icon="branch"></i><span>GitHub</span></button>
           <button data-view="browser" title="Browser"><i data-icon="globe"></i><span>Browser</span></button>
           <button data-view="sources" title="Sources"><i data-icon="layers"></i><span>Sources</span></button>
           <button data-view="code" title="Code"><i data-icon="code"></i><span>Code</span></button>
@@ -44,7 +45,10 @@
               <div id="modeBar" hidden>
                 <div class="row"><strong id="modeTitle"></strong><button id="run" type="submit" class="primary" hidden></button><button class="icon" id="reset" title="Return to chat" type="button" data-icon="x"></button></div>
                 <input id="jobUrl" type="url" placeholder="https://example.com" aria-label="Jev starting URL" hidden>
-                <select id="repo" aria-label="Repository" hidden><option value="">Choose a local repository…</option></select>
+                <div class="row" id="repoRow" hidden>
+                  <select id="repo" aria-label="Repository"><option value="">Choose a local repository…</option></select>
+                  <button id="pickGitHub" type="button" hidden><i data-icon="branch"></i>GitHub</button>
+                </div>
                 <small id="hint"></small>
               </div>
               <textarea id="prompt" rows="2" maxlength="60000" placeholder="Ask anything, or describe a task…" aria-label="Prompt" required></textarea>
@@ -83,6 +87,7 @@
             <iframe title="Website preview" id="frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe>
             <div id="frameHelp" hidden><small>Blocked preview? Open the site in a new tab.</small><button id="browseJev">Use Jev</button></div>
           </section>
+          <section id="github" hidden></section>
           <section id="sources" hidden></section>
           <section id="code" hidden></section>
         </aside>

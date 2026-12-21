@@ -10,7 +10,7 @@ Claude Code can also delegate work through an MCP server. Local tools read files
 analyze data and prepare compact results for the driver to check.
 
 Use [Studio in a browser](#chat-from-a-browser) on your LAN to chat, search the web,
-run Jev tasks, and edit and test local repositories from a laptop or phone.
+run Jev tasks, browse GitHub, and edit, test and publish code from a laptop or phone.
 
 ![Studio opening screen with session history and local model picker](docs/studio.png)
 
@@ -39,7 +39,8 @@ flowchart LR
   UI --> LMS
   UI --> SX
   UI --> JEV
-  UI -. explicit repository list .-> OC
+  UI -. configured checkouts .-> OC
+  UI -. optional host GitHub CLI .-> GH[GitHub]
   OC --> LMS
   OC --> WT
 ```
@@ -147,13 +148,30 @@ Restart Studio and reload the page.
 3. Expand **Commands and tool activity** for commands, output and exit codes.
    Open **Changes** for the diff, branch and path on the Mac.
 
-Follow-ups use the same Git worktree. Edits stay there uncommitted, leaving
-your original checkout alone. The [Studio guide](docs/STUDIO.md#code-in-repo)
-covers review, limits, service management and cleanup.
+Follow-ups use the same Git worktree. Your original checkout stays untouched.
+
+### Browse GitHub and publish changes
+
+To enable GitHub, sign in once with `gh auth login --hostname github.com` on the
+Mac under the Studio service account. If already signed in, check `gh auth status`.
+Set `STUDIO_GITHUB_USER` to that GitHub login in the same environment file,
+then restart Studio. Keep credentials out of this file and the browser.
+
+- Open **GitHub** to search your public and private repositories. Select a
+  branch and browse files, or choose **Code in repo** to start work on the Mac.
+- After a coding turn, choose **Commit**, check the destination and current diff,
+  enter a message and use **Commit** or **Commit & push**. Pushes go to a
+  `studio/…` branch for review. You can also publish from configured local
+  checkouts with a matching GitHub origin.
+
+See the [Studio guide](docs/STUDIO.md#github) for account setup, publishing
+limits and retrying a failed push.
 
 **Every device on the selected subnet can read and delete chats and use enabled
-tools, including running repository commands.** Use a trusted private network.
-HTTP traffic is unencrypted. Leave `STUDIO_REPOS` empty to disable the agent.
+tools, including reading private repositories, running commands and pushing
+branches under your account.** HTTP is unencrypted. Only use a trusted private
+network. Leave both `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty to disable
+repository access.
 **Web** sends the prompt to search engines through SearXNG. **Run Jev** may
 incur hosted charges.
 
@@ -394,6 +412,7 @@ there, or sync them (`git`, `mutagen`, or `rsync`).
 mcp_server/local_agent_mcp.py   MCP server (uv inline-deps script; mcp SDK v2)
 studio/                         local web app, agent integrations and browser assets
 studio/workspace.py             session worktrees, OpenCode command logs and Git diffs
+studio/github.py                account repository browser, commit review and branch pushes
 studio/worker.sb                macOS sandbox profile for repository tasks
 inkling_server/server.py        OpenAI-style endpoint in front of the erisinky Metal engine
 config/                         env templates (Studio + 24 GB POC), OpenCode, SearXNG, launchd plists
