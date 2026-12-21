@@ -13,13 +13,21 @@ Review the disclosure before running it. Chat alone uses local inference.
 
 For automatic startup on reboot, stop the foreground server and run
 `make web-boot`. Use `make web-install` for startup at login or `make web`
-for loopback only. LocalCode is separate from `make all` and Night Elves.
+with `STUDIO_TAILSCALE=0` for loopback only. LocalCode is separate from
+`make all` and Night Elves.
+
+For remote use, set `STUDIO_TAILSCALE=1` in the Mac's
+`~/.config/local-agent/local-agent.env`. For [full access over Tailscale](STUDIO.md#full-access-over-tailscale),
+also set `STUDIO_SHELL=full` and `STUDIO_SHELL_TAILSCALE=1`. Restart LocalCode,
+then open `http://<Mac MagicDNS name>:8780` on your phone. Check the account
+in the gear menu. Existing chats use the new settings on their next prompt.
 
 With [full Mac access](STUDIO.md#mac-shell), use the normal prompt for
 commands, files and network tasks. Try “Run `brew --version`.” Every prompt
 can use the service account's existing privileges, including sudo. This
-applies to every device on the configured subnet. Expand **Commands and tool
-activity** to check results. Models labeled **tools via** use another local
+applies to every device admitted on a full-access LAN or Tailscale connection.
+Expand **Commands and tool activity** to check results.
+Models labeled **tools via** use another local
 model for tool execution and write the final answer themselves.
 
 To edit and test code, [enable trusted repositories](STUDIO.md#code-in-repo).
@@ -40,7 +48,7 @@ choose a branch, then browse files or select **Code in repo**. Use **Commit**
 after a coding turn to review the current worktree, enter a message and choose
 **Commit** or **Commit & push**. **Push to** defaults to `main`. Select another
 branch or **New branch…** for a different destination. The Mac uses its saved
-GitHub CLI login. Everyone on the selected subnet shares that access, including
+GitHub CLI login. Everyone who can reach LocalCode shares that access, including
 private repository reads and direct pushes to `main`.
 
 ## What is running
@@ -55,7 +63,8 @@ private repository reads and direct pushes to `main`.
 **At boot (optional LaunchDaemon, your user)**
 
 - `make web-boot` installs `com.local-agent.studio` on loopback and one private
-  LAN address on port 8780. It replaces the login service. The page can load
+  LAN address on port 8780, plus the Tailscale address when enabled. It
+  replaces the login service. The page can load
   before the model servers and SearXNG are ready. See [LocalCode](STUDIO.md)
   for service checks and restart commands.
 
@@ -70,7 +79,7 @@ after Podman starts SearXNG. Its successful exit is expected.
 | `com.nightelves.qwen4` | Qwen4 routing, review and fallback | `127.0.0.1:18946` |
 | `com.local-agent.inkling-server` | Inkling 2 Mini, fast requests and small edits | `127.0.0.1:8766` |
 | `com.local-agent.searxng` | Podman VM and the SearXNG container | `127.0.0.1:8888`, localhost only |
-| `com.local-agent.studio` (only with `make web-install`) | LocalCode browser app | Loopback and one private LAN address on port 8780 |
+| `com.local-agent.studio` (only with `make web-install`) | LocalCode browser app | Port 8780 on loopback, one private LAN address and optionally Tailscale |
 | `com.local-agent.lock-at-login` | Locks the session 15 s after auto-login | — |
 
 Qwen4 logs to `~/.night-elves/qwen4/service.log`. Other logs are in

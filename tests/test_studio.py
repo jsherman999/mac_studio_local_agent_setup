@@ -19,16 +19,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(LOCAL_AGENT_ENV_FILE="/dev/null", STUDIO_DISCOVER="0", STUDIO_REPOS="", STUDIO_GITHUB_USER="", STUDIO_SHELL="0",
-                  STUDIO_SHELL_LAN="",
+                  STUDIO_SHELL_LAN="", STUDIO_SHELL_TAILSCALE="0", STUDIO_TAILSCALE="0",
                   LOCAL_MODEL_GENERAL="mistral-5-nano", LOCAL_LLM_ENGINE="llama.cpp",
                   STUDIO_JEV_URL="http://127.0.0.1:8776", JEV_API_TOKEN="fake-jev-key",
                   LOCAL_LLM_BASE_URL="http://127.0.0.1:18947/v1", LOCAL_LLM_API_KEY="fake-key",
@@ -511,6 +511,58 @@ exec sleep 30
         self.assertIn(f"http://127.0.0.1:{port}/", out.getvalue())
         self.assertIn("is gone", out.getvalue())
 
+    async def test_tailscale_full_shell(self):
+        local, phone = "100.110.102.124", "100.66.200.78"
+        name = "studio.tail1234.ts.net"
+        netmap = {"BackendState": "Running", "Self": {"TailscaleIPs": [local]},
+                  "Peer": {"other": {}, "mobile": {"TailscaleIPs": [phone]}}}
+        transport = Mock()
+        transport.get_extra_info.return_value = (local, 8780)
+        self.web.app[server.TAILNET_NAMES].update({name, "studio"})
+
+        def request(host, *, remote=phone, origin=True):
+            headers = {"Host": host + ":8780"}
+            if origin:
+                headers["Origin"] = "http://" + headers["Host"]
+            req = make_mocked_request("POST", "/api/turn", headers=headers, app=self.web.app, transport=transport)
+            return req.clone(remote=remote)
+
+        user = pwd.getpwuid(os.geteuid())
+        with (patch.dict(os.environ, STUDIO_SHELL="full", STUDIO_SHELL_TAILSCALE="1"),
+              patch.object(os, "geteuid", return_value=501), patch.object(pwd, "getpwuid", return_value=user),
+              patch.object(server, "tailscale_status", return_value=netmap) as status,
+              patch.object(Workspace, "run", autospec=True) as run):
+            service = server.LocalCode(self.path.resolve())
+            await service.start(None)
+            self.addAsyncCleanup(service.close, None)
+            check = server.guard(None)
+            sid = ""
+            for host, model in [(local, self.model), (name, "qwen4-35b-a3b"), ("studio", self.model)]:
+                config = json.loads((await check(request(host), service.config)).text)
+                self.assertEqual(config["account"], user.pw_name)
+                data = dict(prompt="id -un", model=model, id=sid, shellUser="root")
+                with patch.object(server, "body", return_value=data):
+                    reply = await check(request(host), service.submit)
+                sid = json.loads(reply.text)["id"]
+                await asyncio.wait_for(service.active[sid][0], 3)
+                job, _, turn, _ = run.await_args.args
+                self.assertTrue(job.full_shell)
+                self.assertEqual(turn["shellUser"], user.pw_name)
+                self.assertEqual(turn["shell"], sid)
+                self.assertEqual(job.home, Path(user.pw_dir))
+            self.assertEqual(run.await_count, 3)
+            self.assertTrue(server.tailscale_connection(local, local))
+            self.assertFalse(server.tailscale_connection("100.70.0.9", phone))
+            for bad in [request(name, remote="192.168.1.1"), request("wrong.example"), request(name, origin=False)]:
+                with patch.object(server, "body", return_value=data), self.assertRaises(web.HTTPForbidden):
+                    await check(bad, service.submit)
+            for remote, snapshot in [("100.66.200.79", netmap), (phone, {}), (phone, dict(netmap, BackendState="Stopped")),
+                                     (phone, dict(netmap, Peer={"malformed": {"TailscaleIPs": phone}}))]:
+                status.return_value = snapshot
+                with patch.object(server, "body", return_value=data), self.assertRaises(web.HTTPServiceUnavailable):
+                    await check(request(name, remote=remote), service.submit)
+            self.assertEqual(run.await_count, 3)
+
     async def test_full_shell_access(self):
         # Use a test identity so these checks can also run in a root-owned CI container.
         user = pwd.getpwuid(os.geteuid())
@@ -520,17 +572,17 @@ exec sleep 30
             server_state = server.LocalCode(self.path.resolve(), ipaddress.ip_network("192.168.8.0/24"))
             self.addCleanup(server_state.db.close)
             peer = type("Peer", (), {"remote": "192.168.8.2"})()
-            self.assertFalse(server_state.shell_enabled(peer))
+            self.assertFalse(await server_state.shell_enabled(peer))
             trusted = server.LocalCode(self.path.resolve(), ipaddress.ip_network("192.168.9.0/24"))
             self.addCleanup(trusted.db.close)
             peer.remote = "192.168.9.2"
-            self.assertTrue(trusted.shell_enabled(peer))
+            self.assertTrue(await trusted.shell_enabled(peer))
             peer.remote = "100.66.200.78"
-            self.assertFalse(trusted.shell_enabled(peer))
+            self.assertFalse(await trusted.shell_enabled(peer))
             peer.remote = "127.0.0.1"
-            self.assertTrue(server_state.shell_enabled(peer))
+            self.assertTrue(await server_state.shell_enabled(peer))
             with patch.object(os, "geteuid", return_value=0):
-                self.assertFalse(server_state.shell_enabled(peer))
+                self.assertFalse(await server_state.shell_enabled(peer))
             app = TestClient(TestServer(server.application(self.path.resolve(), ipaddress.ip_network("192.168.9.0/24"))))
             await app.start_server()
             self.addAsyncCleanup(app.close)

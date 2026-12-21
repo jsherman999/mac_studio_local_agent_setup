@@ -65,26 +65,48 @@ def tailscale(output=None):
     return None
 
 
+def tailscale_status(*, peers=False):
+    cli = (shutil.which("tailscale") or next((p for p in (
+        "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale") if os.access(p, os.X_OK)), None))
+    if not cli:
+        return {}
+    command = [cli, "status", "--json"]
+    if not peers:
+        command.append("--peers=false")
+    try:
+        return json.loads(subprocess.check_output(command, text=True, timeout=5, stderr=subprocess.DEVNULL))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
 def tailscale_names(output=None):
     """This Mac's MagicDNS names, full and short. Empty when MagicDNS is off or the CLI is missing."""
-    if output is None:
-        cli = (shutil.which("tailscale") or next((p for p in (
-            "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale") if os.access(p, os.X_OK)), None))
-        if not cli:
-            return set()
-        try:
-            output = subprocess.check_output([cli, "status", "--json", "--peers=false"], text=True,
-                                             timeout=5, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            return set()
     try:
-        name = json.loads(output)["Self"]["DNSName"].rstrip(".").lower()
+        status = tailscale_status() if output is None else json.loads(output)
+        name = status["Self"]["DNSName"].rstrip(".").lower()
     except (ValueError, KeyError, TypeError, AttributeError):
         return set()
     if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
         return set()
     return {name, name.split(".")[0]}
+
+
+def tailscale_connection(local, remote):
+    """Check both socket addresses against the Mac's current Tailscale network map."""
+    status = tailscale_status(peers=True)
+
+    def assigned(node, address):
+        ips = node.get("TailscaleIPs") if isinstance(node, dict) else None
+        return isinstance(ips, list) and address in ips
+
+    try:
+        if status["BackendState"] != "Running" or not assigned(status["Self"], local):
+            return False
+        # Also support the Mac connecting to its own Tailscale address.
+        return local == remote or any(assigned(node, remote) for node in status["Peer"].values())
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def allowed_peer(addr, remote, subnet):
@@ -170,6 +192,7 @@ class LocalCode:
         self.shell = os.getenv("STUDIO_SHELL", "0")
         self.shell_user = pwd.getpwuid(os.geteuid()).pw_name if self.shell == "full" else ""
         self.shell_lan = subnet if subnet is not None and str(subnet) == os.getenv("STUDIO_SHELL_LAN") else None
+        self.shell_tailscale = os.getenv("STUDIO_SHELL_TAILSCALE") == "1"
         self.queue = asyncio.Lock()
         self.repos = agents.repositories()
         agents.local(agents.CFG.searxng_url)
@@ -191,22 +214,27 @@ class LocalCode:
         await self.client.aclose()
         self.db.close()
 
-    def shell_enabled(self, request):
-        # If the Mac joins another subnet, keep full Shell on loopback only. Tailscale peers never get it.
+    async def shell_enabled(self, request):
+        if self.shell == "1":
+            return True
+        if self.shell != "full" or os.geteuid() == 0:
+            return False
         peer = ipaddress.ip_address(request.remote)
-        return self.shell == "1" or (
-            self.shell == "full" and os.geteuid() != 0 and
-            (peer.is_loopback or (self.shell_lan is not None and peer in self.shell_lan))
-        )
+        if peer in TAILNET and self.shell_tailscale:
+            local = request.transport.get_extra_info("sockname")[0]
+            if not await asyncio.to_thread(tailscale_connection, local, request.remote):
+                raise web.HTTPServiceUnavailable(text="LocalCode could not verify this Tailscale connection on the Mac.")
+            return True
+        return peer.is_loopback or (self.shell_lan is not None and peer in self.shell_lan)
 
     def helper(self):
         # Some locally discovered chat models do not implement OpenCode tools.
         return next((m for m in self.models.values() if m.get("worker")), None)
 
     async def config(self, request):
+        account = self.shell_user if await self.shell_enabled(request) else ""
         # At boot the web daemon can start before the user's local model servers.
         self.models = await agents.discover(self.client)
-        account = self.shell_user if self.shell_enabled(request) else ""
         helper = self.helper() if account else None
         return web.json_response({
             "models": [{"id": key, "name": m["name"], "worker": bool(m.get("worker"))}
@@ -278,8 +306,8 @@ class LocalCode:
         self.session(sid)
         if request.method == "POST":
             data = await body(request)
-            if not self.shell_enabled(request) or (not ipaddress.ip_address(request.remote).is_loopback
-                                                   and "Origin" not in request.headers):
+            if not await self.shell_enabled(request) or (not ipaddress.ip_address(request.remote).is_loopback
+                                                         and "Origin" not in request.headers):
                 raise web.HTTPForbidden()
             if sid in self.active:
                 raise web.HTTPConflict(text="Wait for this reply to finish.")
@@ -347,8 +375,10 @@ class LocalCode:
         mode = data.get("mode", "chat")
         if "resume" in data and (not sid or mode != "agent"):
             raise web.HTTPBadRequest(text="Open the interrupted repository session to continue.")
+        # Permissions are a property of the service, never a browser option.
+        enabled = await self.shell_enabled(request)
         if mode == "shell":  # Older tabs can still submit a prompt during an upgrade.
-            if not self.shell_enabled(request):
+            if not enabled:
                 raise web.HTTPForbidden(text="Commands are disabled on this connection.")
             mode = "chat"
         if (not prompt or len(prompt) > 60000 or not model
@@ -356,8 +386,7 @@ class LocalCode:
             raise web.HTTPBadRequest(text="Check the model, tool and prompt (up to 60,000 characters).")
         turn = dict(prompt=prompt, mode=mode, model=data["model"], name=model["name"],
                     started=time.time(), answer="", status="Queued")
-        # Permissions are a property of the service, never a browser option.
-        full = self.shell_enabled(request) and self.shell == "full"
+        full = enabled and self.shell == "full"
         if full:
             if not ipaddress.ip_address(request.remote).is_loopback and "Origin" not in request.headers:
                 raise web.HTTPForbidden(text="Use the LocalCode page on this Mac.")

@@ -1,4 +1,4 @@
-# LocalCode on a trusted LAN
+# LocalCode on a trusted LAN or Tailscale
 
 LocalCode is a shared chat and coding app for the local model stack. Open the same session
 on a phone and computer without signing in. It has its own history and
@@ -24,7 +24,9 @@ build, account or hosted chat key is required. Run commands from the checkout.
 | `make web-install` | Start the LAN LaunchAgent now and at user login |
 | `make test` | Run the offline suite, including mock model, Jev, SearXNG and HTTP tests |
 
-Choose one server command. Stop a foreground server with Control-C first.
+All server modes also listen on the Mac's Tailscale address when
+`STUDIO_TAILSCALE=1`. Choose one server command. Stop a foreground server
+with Control-C first.
 Run `make web-boot` as the Mac user who owns the checkout. The installer
 primes the offline Python environment, uses sudo to install the system
 plist and moves an existing LocalCode login plist into the log directory.
@@ -225,9 +227,35 @@ STUDIO_SHELL_LAN=192.168.1.0/24
 **Every device on that subnet can run commands without signing in. If the
 account has passwordless sudo, those devices can run commands as root.**
 The subnet check cannot identify devices or distinguish networks using the
-same addresses. Leave `STUDIO_SHELL_LAN` empty to keep full access local.
-All sessions and logs remain shared when the app is on the LAN. For private
-operation use only `make web` on loopback.
+same addresses. Leave `STUDIO_SHELL_LAN` empty to disable full access on
+the LAN. Tailscale has a separate setting.
+
+#### Full access over Tailscale
+
+On the Mac, set these values in `~/.config/local-agent/local-agent.env`
+and [restart LocalCode](#access-and-maintenance).
+
+```ini
+STUDIO_TAILSCALE=1
+STUDIO_SHELL=full
+STUDIO_SHELL_TAILSCALE=1
+```
+
+Open the Mac's MagicDNS name or Tailscale IPv4 address on port 8780.
+Reload any open tabs and check the Mac account in the gear menu. Try
+“Run `id -un` and `sudo -n id -u` and show both results.” The second command
+prints `0` if the account can run it as root without a password. Every new
+prompt, including a follow-up in an existing chat, has the same tools as on
+the trusted LAN. The LAN subnet setting is independent.
+
+**Every Tailscale device allowed to connect can use the Mac account and
+its existing sudo privileges.** LocalCode adds no sign-in. Limit access to
+port 8780 with [Tailscale access controls](https://tailscale.com/docs/features/access-control/acls).
+For full access, LocalCode checks both socket addresses against the Mac's
+`tailscale status --json` output. If verification fails, check that Tailscale
+is running and the service account can run the CLI. The default
+`STUDIO_SHELL_TAILSCALE=0` preserves the existing Tailscale chat behavior
+without full Mac access.
 
 Ordinary prompts start in the account's home directory. **Code in repo**
 starts in the session's Git worktree. Both can read and change files
@@ -260,8 +288,8 @@ GitHub credential and makes no changes to the Mac.
 
 ### Code in repo
 
-**Anyone on the selected subnet can ask the agent to read project files,
-edit worktrees and run commands.** Only enable this on a trusted LAN with
+**Anyone who can reach LocalCode can ask the agent to read project files,
+edit worktrees and run commands.** Only enable this on trusted networks with
 trusted repositories. Files, Git history and tool output can contain secrets.
 Leave `STUDIO_REPOS` and `STUDIO_GITHUB_USER` empty to hide repository tools.
 With full access, the model can still run Git commands using the Mac account.
@@ -403,7 +431,7 @@ for a fresh fetch. Use **Changes** to see uncommitted work.
 
 The review panel runs Git operations on the host. LocalCode verifies the
 session branch, disables repository hooks for these operations and uses a temporary
-index. **Direct pushes to main are enabled for everyone on the served subnet
+index. **Direct pushes to main are enabled for everyone who can reach LocalCode
 when GitHub access is enabled.** LocalCode validates the branch name, uses the
 verified HTTPS repository URL and never force-pushes. A protected branch or
 divergent remote history can block a push. The local commit stays in the
@@ -428,11 +456,13 @@ describes how the CLI stores the login on the host.
   the listener appears and disappears with Tailscale, so the boot service can
   start first. **Every device on the tailnet, including shared nodes your ACLs
   admit, can read and delete chats and use the enabled tools without signing
-  in.** Full access is never offered to Tailscale peers.
+  in.** [Full Mac access over Tailscale](#full-access-over-tailscale)
+  requires both `STUDIO_SHELL=full` and `STUDIO_SHELL_TAILSCALE=1`.
 - The Mac stores plaintext chats in
   `~/.local/share/local-agent/studio/sessions.sqlite3`. The database contains
   prompts, responses, source excerpts, command logs and diff previews. Protect
-  backups. For access only on the Mac, stop the LAN service and use `make web`.
+  backups. For access only on the Mac, stop the LAN service and use `make web`
+  with `STUDIO_TAILSCALE=0`.
 - If the address changes, restart the service. If a phone cannot connect,
   check the subnet, Wi-Fi client isolation and the Mac firewall. The page
   should open directly and `curl -fsS http://127.0.0.1:8780/api/config`

@@ -142,7 +142,8 @@ to pick up in the existing worktree.
 For automatic startup, stop the foreground server and run `make web-boot` as
 your Mac user. This uses sudo to install a LaunchDaemon that runs LocalCode under
 your account at boot. The model and search services still start at login.
-For login-only startup use `make web-install`. For loopback only use `make web`.
+For login-only startup use `make web-install`. For loopback only use `make web`
+with `STUDIO_TAILSCALE=0`.
 
 ### Run commands on the Mac
 
@@ -155,12 +156,16 @@ account privileges. **Web** and **Use Jev** add sources to a request.
 After `make opencode`, set `STUDIO_SHELL=full` in
 `~/.config/local-agent/local-agent.env`. To enable full access over the LAN,
 set `STUDIO_SHELL_LAN` to the exact private subnet printed by the server.
+For the same access from a phone over Tailscale, set both
+`STUDIO_TAILSCALE=1` and `STUDIO_SHELL_TAILSCALE=1`. Use the Mac's
+Tailscale IPv4 address or MagicDNS name on port 8780.
 [Restart LocalCode](docs/STUDIO.md#access-and-maintenance) and reload the page.
 
-**Every prompt from every device on that subnet can run commands as the
-service user. Passwordless sudo grants those devices root access.** Use only
-on a trusted network. Leave the LAN setting empty to keep full access on
-loopback. The default `STUDIO_SHELL=0` disables Mac commands in ordinary chat.
+**Every device admitted through a full-access listener can run commands as
+the service user, including any passwordless sudo commands.** Limit access
+to trusted devices. For full access only on the Mac, leave `STUDIO_SHELL_LAN`
+empty and `STUDIO_SHELL_TAILSCALE=0`. The default `STUDIO_SHELL=0` disables
+Mac commands in ordinary chat.
 
 ### Edit and test a local repository
 
@@ -194,7 +199,7 @@ then restart LocalCode. Keep credentials out of this file and the browser.
 See the [LocalCode guide](docs/STUDIO.md#github) for account setup, publishing
 limits and retrying a failed push.
 
-**Every device on the selected subnet can read and delete chats and use enabled
+**Every device that can reach LocalCode can read and delete chats and use enabled
 tools, including reading private repositories, running commands, upgrading
 packages and pushing directly to `main` under your account.** HTTP is unencrypted.
 Only use a trusted private network. Leave both `STUDIO_REPOS` and
